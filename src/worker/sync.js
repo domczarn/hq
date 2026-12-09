@@ -178,6 +178,8 @@ async function exportText(env, id, mime) {
 async function fetchContent(env, doc) {
   const m = doc.mime;
   if (m === GDOC) {
+    // Huge docs are mostly embedded images: go straight to the text export, which is fast and small.
+    if ((doc.size || 0) > 4_000_000) return { html: textToHtml(await exportText(env, doc.id, 'text/plain')), hasImages: true, kind: 'doc-text', note: 'Large doc with lots of images: shown as text in HQ. Open in Google Docs for the images and formatting.' };
     try {
       const raw = await exportText(env, doc.id, 'text/html');
       if (raw.length <= 3_000_000) return { ...(await cleanHtml(raw)), kind: 'doc' };
@@ -263,7 +265,8 @@ export async function syncTick(env, { docs = 3, budgetMs = 20000 } = {}) {
   }
   let synced = 0;
   while (synced < docs && Date.now() - t0 < budgetMs) {
-    const next = await env.DB.prepare('SELECT id FROM docs WHERE needs_sync = 1 ORDER BY (code IS NULL) ASC, updated_at ASC LIMIT 1').first();
+    // Smallest first, so the bulk of the library appears quickly and giant course docs come last.
+    const next = await env.DB.prepare('SELECT id FROM docs WHERE needs_sync = 1 ORDER BY (code IS NULL) ASC, COALESCE(size, 0) ASC LIMIT 1').first();
     if (!next) break;
     await syncDoc(env, next.id);
     synced++;
