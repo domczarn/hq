@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Fragment } from 'preact';
-import { api, useStore, loadLibrary, Link, navigate, useRoute, ago, Sheet, ErrorBox, toast, dueLabel } from '../core.jsx';
+import { api, useStore, loadLibrary, Logo, Link, navigate, useRoute, ago, Sheet, ErrorBox, toast, dueLabel } from '../core.jsx';
 import { Icon, mimeIcon, mimeClass } from '../icons.jsx';
 
 const openSet = new Set(JSON.parse(localStorage.getItem('hq_tree') || '[]'));
@@ -117,7 +117,7 @@ export function Library({ folderId }) {
 function EmptyLibrary({ user }) {
   return (
     <div class="page-enter" style="max-width:620px;margin:8vh auto;text-align:center">
-      <div class="logo" style="width:64px;height:64px;margin:0 auto 22px;border-radius:20px;font-size:18px">B&amp;P</div>
+      <div style="display:grid;place-items:center;margin:0 auto 22px"><Logo size={84} /></div>
       <h1 style="font-size:30px;letter-spacing:-.04em;margin:0 0 10px">The library is empty</h1>
       <p class="muted" style="margin:0 0 24px">{user.role === 'admin' ? 'Connect Google Drive and HQ imports every SOP, keeps the folders, and syncs both ways from then on.' : 'Your admin has not connected Google Drive yet.'}</p>
       {user.role === 'admin' && <Link class="btn primary lg" href="/settings/drive"><Icon name="drive" />Connect Google Drive</Link>}

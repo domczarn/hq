@@ -1,6 +1,6 @@
 // HQ service worker: makes the app installable and opens instantly. API calls always go to the network.
 const V = '__V__';
-const SHELL = ['/', '/app.js?v=' + V, '/app.css?v=' + V, '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/favicon.svg'];
+const SHELL = ['/', '/app.js?v=' + V, '/app.css?v=' + V, '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/favicon.png', '/logo.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open('hq-' + V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== 'hq-' + V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
