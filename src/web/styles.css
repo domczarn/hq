@@ -20,7 +20,7 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
-body{min-height:100dvh;overscroll-behavior-y:none}
+body{min-height:100dvh;overscroll-behavior-y:none;overflow-x:clip}
 ::selection{background:#8b5cf655}
 a{color:inherit}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -125,7 +125,7 @@ textarea.input{height:auto;min-height:90px;padding:12px 14px;resize:vertical;lin
 .me{display:flex;align-items:center;gap:10px;padding:10px;border-radius:14px;border:1px solid var(--line);background:var(--panel);text-decoration:none}
 .avatar{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(140deg,#3b2f6b,#1d1a2c);color:#ddd6fe;font-weight:600;font-size:13px;flex:none;border:1px solid #ffffff12}
 .me div{min-width:0}.me b{display:block;font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.me small{display:block;font-size:11.5px;color:var(--dim);text-transform:capitalize}
-.main{margin-left:var(--sidebar);min-width:0;position:relative}
+.main{margin-left:var(--sidebar);min-width:0;position:relative;overflow-x:clip}
 .topbar{position:sticky;top:0;z-index:15;display:flex;align-items:center;gap:12px;height:64px;padding:0 28px;background:linear-gradient(180deg,#0b0b0ef2,#0b0b0ed0);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid transparent;transition:border-color .2s}
 .topbar.scrolled{border-bottom-color:var(--line)}
 .topbar .grow{flex:1;min-width:0}
@@ -171,6 +171,7 @@ textarea.input{height:auto;min-height:90px;padding:12px 14px;resize:vertical;lin
 /* ---------- Home ---------- */
 .hero{position:relative;padding:20px 0 8px;isolation:isolate}
 .hero canvas.stars{position:absolute;right:-28px;top:-90px;width:520px;height:340px;z-index:-1;opacity:.9;pointer-events:none;mask-image:radial-gradient(closest-side,#000 40%,transparent)}
+@media (max-width:900px){.hero canvas.stars{left:-16px;right:-16px;width:auto;top:-70px;height:300px}}
 .hero h1{font-size:clamp(30px,4vw,44px);letter-spacing:-.045em;font-weight:600;margin:0;line-height:1.05}
 .hero .date{color:var(--muted);margin:10px 0 24px;font-size:14px}
 .bigsearch{display:flex;align-items:center;gap:12px;width:100%;max-width:760px;height:58px;padding:0 10px 0 18px;border-radius:18px;border:1px solid var(--line2);background:linear-gradient(180deg,#17171d,#121217);color:var(--dim);font-size:15.5px;text-align:left;box-shadow:0 18px 50px -24px #000,0 0 0 1px #a78bfa00;transition:box-shadow .35s var(--ease),border-color .25s,transform .45s var(--spring)}
