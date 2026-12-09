@@ -1,0 +1,77 @@
+// Schema lives here and is applied on the first request of each Worker instance (idempotent),
+// so deploying from GitHub never needs a separate migration step.
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, role TEXT NOT NULL DEFAULT 'viewer',
+     pw TEXT, folder_scope TEXT, created_at INTEGER, last_seen INTEGER, disabled INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER, expires_at INTEGER, device TEXT)`,
+  `CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`,
+  `CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0,
+     transports TEXT, name TEXT, created_at INTEGER, last_used INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, user_id TEXT, expires_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS invites (token_hash TEXT PRIMARY KEY, email TEXT, role TEXT, folder_scope TEXT, kind TEXT NOT NULL,
+     user_id TEXT, created_by TEXT, expires_at INTEGER, used_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS rate (key TEXT PRIMARY KEY, win INTEGER, n INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
+  `CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, parent_id TEXT, name TEXT, path TEXT, depth INTEGER, modified TEXT, scan INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS folders_parent ON folders(parent_id)`,
+  `CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, folder_id TEXT, title TEXT, mime TEXT, code TEXT UNIQUE, owner_id TEXT,
+     review_days INTEGER NOT NULL DEFAULT 90, reviewed_at INTEGER, drive_modified TEXT, drive_version TEXT, remote_version TEXT, content_hash TEXT,
+     has_images INTEGER DEFAULT 0, words INTEGER DEFAULT 0, size INTEGER, web_url TEXT, synced_at INTEGER, needs_sync INTEGER NOT NULL DEFAULT 1,
+     sync_error TEXT, created_at INTEGER, updated_at INTEGER, summary TEXT, scan INTEGER, editable INTEGER DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS docs_folder ON docs(folder_id)`,
+  `CREATE INDEX IF NOT EXISTS docs_sync ON docs(needs_sync)`,
+  `CREATE TABLE IF NOT EXISTS doc_body (doc_id TEXT NOT NULL, part INTEGER NOT NULL, html TEXT, PRIMARY KEY (doc_id, part))`,
+  `CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(doc_id UNINDEXED, anchor UNINDEXED, title, heading, body, tokenize='porter unicode61')`,
+  `CREATE TABLE IF NOT EXISTS versions (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL, n INTEGER NOT NULL, source TEXT,
+     user_id TEXT, at INTEGER, hash TEXT, words INTEGER, note TEXT)`,
+  `CREATE INDEX IF NOT EXISTS versions_doc ON versions(doc_id, n)`,
+  `CREATE TABLE IF NOT EXISTS version_body (version_id INTEGER NOT NULL, part INTEGER NOT NULL, html TEXT, PRIMARY KEY (version_id, part))`,
+  `CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, user_id TEXT, steps TEXT, done TEXT, started_at INTEGER,
+     finished_at INTEGER, note TEXT)`,
+  `CREATE INDEX IF NOT EXISTS runs_doc ON runs(doc_id, started_at)`,
+  `CREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, user_id TEXT, kind TEXT, doc_id TEXT, detail TEXT)`,
+  `CREATE INDEX IF NOT EXISTS activity_at ON activity(at)`,
+  `CREATE INDEX IF NOT EXISTS activity_user ON activity(user_id, kind, at)`,
+  `CREATE TABLE IF NOT EXISTS tiles (id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT, url TEXT, icon TEXT, color TEXT,
+     sort INTEGER, roles TEXT, internal INTEGER NOT NULL DEFAULT 0, status TEXT)`,
+  `CREATE TABLE IF NOT EXISTS pins (user_id TEXT NOT NULL, doc_id TEXT NOT NULL, at INTEGER, PRIMARY KEY (user_id, doc_id))`,
+];
+
+const DEFAULT_TILES = [
+  ['sops', 'SOP Library', 'Every process, searchable', '/sops', 'book', 'violet', 1, null, 1, null],
+  ['ask', 'Ask HQ', 'AI that answers from your SOPs', '/ask', 'spark', 'mint', 2, null, 1, null],
+  ['boots', 'Boots on Drive System', 'The full lead-gen system walkthrough', 'https://system.bookednpaid.com', 'route', 'amber', 3, null, 0, null],
+  ['ghl', 'GoHighLevel', 'CRM, funnels, calendars, automations', 'https://get.bookednpaid.com', 'grid', 'blue', 4, null, 0, null],
+  ['meta', 'Meta Ads Manager', 'Campaigns and creatives', 'https://adsmanager.facebook.com', 'target', 'sky', 5, null, 0, null],
+  ['stripe', 'Stripe', 'Billing and payouts', 'https://dashboard.stripe.com', 'card', 'indigo', 6, '["admin"]', 0, null],
+  ['drive', 'SOP Drive Folder', 'The Google Drive behind the library', 'drive:', 'folder', 'green', 7, null, 0, null],
+  ['fathom', 'Fathom', 'Call recordings and summaries', 'https://fathom.video/home', 'mic', 'rose', 8, null, 0, null],
+  ['clients', 'Client Hub', 'Client data and fulfilment tools', '', 'pin', 'slate', 9, '["admin"]', 1, 'soon'],
+];
+
+let ready = null;
+export function ensureSchema(env) {
+  if (!ready) ready = (async () => {
+    await env.DB.batch(SCHEMA.map(s => env.DB.prepare(s)));
+    const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM tiles').first();
+    if (!n) await env.DB.batch(DEFAULT_TILES.map(t => env.DB.prepare(
+      'INSERT OR IGNORE INTO tiles (id, title, subtitle, url, icon, color, sort, roles, internal, status) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...t)));
+  })().catch(err => { ready = null; throw err; });
+  return ready;
+}
+
+// Bodies are split into parts so one huge SOP never hits D1's row size limit.
+const PART = 400_000;
+export async function writeBody(env, table, keyCol, key, html) {
+  const parts = [];
+  for (let i = 0; i < Math.max(1, html.length); i += PART) parts.push(html.slice(i, i + PART));
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM ${table} WHERE ${keyCol} = ?`).bind(key),
+    ...parts.map((p, i) => env.DB.prepare(`INSERT INTO ${table} (${keyCol}, part, html) VALUES (?, ?, ?)`).bind(key, i, p)),
+  ]);
+}
+export async function readBody(env, table, keyCol, key) {
+  const { results } = await env.DB.prepare(`SELECT html FROM ${table} WHERE ${keyCol} = ? ORDER BY part`).bind(key).all();
+  return results.map(r => r.html).join('');
+}

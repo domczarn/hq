@@ -1,0 +1,35 @@
+name = "hq"
+main = "src/worker/index.js"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+# Keep secrets and variables added in the Cloudflare dashboard when a push deploys.
+keep_vars = true
+
+routes = [{ pattern = "hq.bookednpaid.com", custom_domain = true }]
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[triggers]
+# Every minute: pull Drive changes into HQ.
+crons = ["* * * * *"]
+
+[observability]
+enabled = true
+
+[vars]
+APP_ORIGIN = "https://hq.bookednpaid.com"
+RP_ID = "hq.bookednpaid.com"
+# The "! SOPs" folder in Dom's Drive. HQ renames it to "B&P HQ · SOP Library" when you run Organise.
+LIBRARY_FOLDER_ID = "13GpVJSoFjGPP25IrI8K3mxbxmZeRaTBH"
+AI_MODEL = "claude-sonnet-5-5"
+AI_FAST_MODEL = "claude-haiku-5-5"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hq"
+database_id = "38e74890-fe1c-426e-9527-2c87cb3e4d83"
