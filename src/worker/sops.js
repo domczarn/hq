@@ -304,10 +304,12 @@ export async function handleSops(request, env, path, user, ctx) {
     tiles.forEach((t, i) => {
       const url = String(t.url || '');
       if (url && !/^(https:\/\/|\/|drive:$)/.test(url)) throw new HttpError(400, `"${t.title}" needs a link starting with https://`);
-      stmts.push(env.DB.prepare('INSERT INTO tiles (id, title, subtitle, url, icon, color, sort, roles, internal, status) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      const app = String(t.app || '').trim().slice(0, 300);
+      if (app && (!/^[a-z][a-z0-9+.-]*:\/\//i.test(app) || /^(javascript|data|vbscript|file):/i.test(app))) throw new HttpError(400, `"${t.title}" phone app link should look like appname://`);
+      stmts.push(env.DB.prepare('INSERT INTO tiles (id, title, subtitle, url, icon, color, sort, roles, internal, status, app) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
         .bind(String(t.id || uid()).slice(0, 40), String(t.title || 'Untitled').slice(0, 60), String(t.subtitle || '').slice(0, 120), url,
           String(t.icon || 'link').slice(0, 20), String(t.color || 'violet').slice(0, 20), i,
-          Array.isArray(t.roles) && t.roles.length ? JSON.stringify(t.roles) : null, url.startsWith('/') || !url ? 1 : 0, t.status === 'soon' ? 'soon' : null));
+          Array.isArray(t.roles) && t.roles.length ? JSON.stringify(t.roles) : null, url.startsWith('/') || !url ? 1 : 0, t.status === 'soon' ? 'soon' : null, app || null));
     });
     await env.DB.batch(stmts);
     return json({ ok: true });

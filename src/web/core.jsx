@@ -84,10 +84,11 @@ export function useRoute() {
 export function Link({ href, children, ...rest }) {
   const external = /^https?:/.test(href || '');
   const onClick = e => {
-    if (external || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0 || rest.target) return;
+    rest.onClick?.(e);
+    if (e.defaultPrevented || external || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0 || rest.target) return;
     e.preventDefault(); rest.onNav?.(); navigate(href);
   };
-  const { onNav, ...pass } = rest;
+  const { onNav, onClick: _oc, ...pass } = rest;
   return <a href={href} onClick={onClick} {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})} {...pass}>{children}</a>;
 }
 
@@ -245,4 +246,20 @@ export function deviceAuthLabel() {
 }
 export async function platformAuthAvailable() {
   try { return !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; }
+}
+
+// ---------- Phone apps ----------
+export const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// Try the app; if nothing takes over within a moment, fall back to the website.
+export function openApp(app, web) {
+  let left = false;
+  const hide = () => { if (document.hidden) left = true; };
+  document.addEventListener('visibilitychange', hide);
+  addEventListener('pagehide', hide);
+  location.href = app;
+  setTimeout(() => {
+    document.removeEventListener('visibilitychange', hide); removeEventListener('pagehide', hide);
+    // Safari blocks pop-ups opened from a timer, so the fallback opens in this tab.
+    if (!left && !document.hidden && web) location.href = web;
+  }, 1600);
 }

@@ -1,4 +1,4 @@
-import { api, store, useStore, useAsync, Link, Stars, glow, ago, navigate, dueLabel } from '../core.jsx';
+import { api, store, useStore, useAsync, Link, Stars, glow, ago, navigate, dueLabel, isIOS, openApp } from '../core.jsx';
 import { Icon, mimeIcon, mimeClass } from '../icons.jsx';
 import { SyncPill } from './shell.jsx';
 
@@ -70,7 +70,8 @@ export function Home() {
           </>;
           return t.status === 'soon' || !t.url
             ? <div key={t.id} class="tile soon rise" data-c={t.color} style={{ '--i': i }}>{body}</div>
-            : <Link key={t.id} href={t.url} class="tile rise" data-c={t.color} style={{ '--i': i }} onPointerMove={glow}>{body}</Link>;
+            : <Link key={t.id} href={t.url} class="tile rise" data-c={t.color} style={{ '--i': i }} onPointerMove={glow}
+                onClick={e => { if (t.app && isIOS()) { e.preventDefault(); e.stopPropagation(); openApp(t.app, internal ? null : t.url); } }}>{body}</Link>;
         })}
       </div>
 

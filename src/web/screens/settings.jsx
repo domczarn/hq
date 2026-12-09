@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, store, useStore, useAsync, Link, navigate, useRoute, ago, fmtDate, Sheet, ErrorBox, toast, loadDrive, loadLibrary, initials, deviceAuthLabel, platformAuthAvailable } from '../core.jsx';
+import { api, store, useStore, useAsync, Link, navigate, useRoute, ago, fmtDate, Sheet, ErrorBox, toast, loadDrive, loadLibrary, initials, deviceAuthLabel, platformAuthAvailable, openApp } from '../core.jsx';
 import { Icon, ICON_NAMES } from '../icons.jsx';
 import { addPasskey } from './auth.jsx';
 import { FeedItem } from './home.jsx';
@@ -246,7 +246,7 @@ function Launcher() {
   return (
     <div class="setgrid">
       <section class="setcard rise">
-        <h2>Launcher</h2><p>The tiles on Home. Internal tiles open inside HQ; links open in a new tab. Role limits hide a tile from everyone else.</p>
+        <h2>Launcher</h2><p>The tiles on Home. Internal tiles open inside HQ; links open in a new tab. On iPhone, a tile with an app link opens that app instead, and falls back to the website if the app does not open.</p>
         <div class="list">{tiles.map((x, i) => (
           <div key={x.id} class="tileedit">
             <div style="display:grid;gap:4px"><button class="btn icon sm" disabled={!i} onClick={() => move(i, -1)} aria-label="Move up"><Icon name="up" /></button><button class="btn icon sm" disabled={i === tiles.length - 1} onClick={() => move(i, 1)} aria-label="Move down"><Icon name="down" /></button></div>
@@ -257,6 +257,10 @@ function Launcher() {
               <div style="display:flex;gap:6px">
                 <select class="input" value={x.icon} onChange={e => set(i, 'icon', e.target.value)} aria-label="Icon">{ICON_NAMES.map(n => <option key={n}>{n}</option>)}</select>
                 <select class="input" value={x.color} onChange={e => set(i, 'color', e.target.value)} aria-label="Colour">{COLORS.map(n => <option key={n}>{n}</option>)}</select>
+              </div>
+              <div style="display:flex;gap:6px;grid-column:1/-1">
+                <input class="input mono" style="font-size:12.5px" value={x.app || ''} onInput={e => set(i, 'app', e.target.value)} placeholder="iPhone app link (optional), e.g. shortcuts://run-shortcut?name=HQ%20Stripe" aria-label="iPhone app link" />
+                {x.app && <button class="btn sm" style="--h:38px" onClick={() => openApp(x.app, null)}>Test</button>}
               </div>
               <div style="display:flex;gap:14px;flex-wrap:wrap;grid-column:1/-1">
                 <label class="check"><input type="checkbox" checked={!!x.roles} onChange={e => set(i, 'roles', e.target.checked ? ['admin'] : null)} />Admins only</label>

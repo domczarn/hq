@@ -50,6 +50,15 @@ const DEFAULT_TILES = [
   ['clients', 'Client Hub', 'Client data and fulfilment tools', '', 'pin', 'slate', 9, '["admin"]', 1, 'soon'],
 ];
 
+// iPhone: Drive opens its app directly. The others open through a one-step Shortcut (Shortcuts app → Open App),
+// because Stripe, Meta and GoHighLevel publish no link that opens their app from a home-screen web app.
+const DEFAULT_APPS = {
+  drive: 'googledrive://',
+  stripe: 'shortcuts://run-shortcut?name=HQ%20Stripe',
+  meta: 'shortcuts://run-shortcut?name=HQ%20Ads%20Manager',
+  ghl: 'shortcuts://run-shortcut?name=HQ%20GHL',
+};
+
 let ready = null;
 export function ensureSchema(env) {
   if (!ready) ready = (async () => {
@@ -57,6 +66,12 @@ export function ensureSchema(env) {
     const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM tiles').first();
     if (!n) await env.DB.batch(DEFAULT_TILES.map(t => env.DB.prepare(
       'INSERT OR IGNORE INTO tiles (id, title, subtitle, url, icon, color, sort, roles, internal, status) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...t)));
+    // v2: tiles can open a phone app instead of the website.
+    const cols = (await env.DB.prepare('PRAGMA table_info(tiles)').all()).results.map(c => c.name);
+    if (!cols.includes('app')) {
+      await env.DB.prepare('ALTER TABLE tiles ADD COLUMN app TEXT').run();
+      await env.DB.batch(Object.entries(DEFAULT_APPS).map(([id, app]) => env.DB.prepare('UPDATE tiles SET app = ? WHERE id = ? AND app IS NULL').bind(app, id)));
+    }
   })().catch(err => { ready = null; throw err; });
   return ready;
 }
