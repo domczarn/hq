@@ -259,7 +259,7 @@ function Launcher() {
                 <select class="input" value={x.color} onChange={e => set(i, 'color', e.target.value)} aria-label="Colour">{COLORS.map(n => <option key={n}>{n}</option>)}</select>
               </div>
               <div style="display:flex;gap:6px;grid-column:1/-1">
-                <input class="input mono" style="font-size:12.5px" value={x.app || ''} onInput={e => set(i, 'app', e.target.value)} placeholder="iPhone app link (optional), e.g. shortcuts://run-shortcut?name=HQ%20Stripe" aria-label="iPhone app link" />
+                <input class="input mono" style="font-size:12.5px" value={x.app || ''} onInput={e => set(i, 'app', e.target.value)} placeholder="iPhone app link (optional), e.g. shortcuts://run-shortcut?name=Stripe" aria-label="iPhone app link" />
                 {x.app && <button class="btn sm" style="--h:38px" onClick={() => openApp(x.app, null)}>Test</button>}
               </div>
               <div style="display:flex;gap:14px;flex-wrap:wrap;grid-column:1/-1">

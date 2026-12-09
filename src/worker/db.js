@@ -54,9 +54,9 @@ const DEFAULT_TILES = [
 // because Stripe, Meta and GoHighLevel publish no link that opens their app from a home-screen web app.
 const DEFAULT_APPS = {
   drive: 'googledrive://',
-  stripe: 'shortcuts://run-shortcut?name=HQ%20Stripe',
-  meta: 'shortcuts://run-shortcut?name=HQ%20Ads%20Manager',
-  ghl: 'shortcuts://run-shortcut?name=HQ%20GHL',
+  stripe: 'shortcuts://run-shortcut?name=Stripe',
+  meta: 'shortcuts://run-shortcut?name=Ads%20Manager',
+  ghl: 'shortcuts://run-shortcut?name=GHL',
 };
 
 let ready = null;
