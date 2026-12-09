@@ -275,13 +275,14 @@ export async function handleSops(request, env, path, user, ctx) {
         WHERE a.user_id = ? AND a.kind = 'view' AND ${scope.sql} GROUP BY d.id ORDER BY at DESC LIMIT 6`).bind(user.id, ...scope.params).all(),
       env.DB.prepare(`SELECT ${pick} FROM pins p JOIN docs d ON d.id = p.doc_id JOIN folders f ON f.id = d.folder_id WHERE p.user_id = ? AND ${scope.sql} ORDER BY p.at DESC LIMIT 8`).bind(user.id, ...scope.params).all(),
       env.DB.prepare(`SELECT ${pick}, d.reviewed_at + d.review_days * ${DAY} AS due FROM docs d JOIN folders f ON f.id = d.folder_id
-        WHERE d.reviewed_at IS NOT NULL AND d.reviewed_at + d.review_days * ${DAY} < ? AND ${scope.sql} AND f.path NOT LIKE ? ORDER BY due LIMIT 6`)
-        .bind(now() + 7 * DAY, ...scope.params, '%course%').all(),
+        WHERE d.reviewed_at IS NOT NULL AND d.reviewed_at + d.review_days * ${DAY} < ? AND ${scope.sql} ORDER BY due LIMIT 60`)
+        .bind(now() + 7 * DAY, ...scope.params).all(),
       env.DB.prepare(`SELECT COUNT(*) AS docs, (SELECT COUNT(*) FROM folders) AS folders FROM docs d JOIN folders f ON f.id = d.folder_id WHERE ${scope.sql}`).bind(...scope.params).first(),
       activityFeed(env, user, null, 8),
     ]);
     const shape = r => ({ id: r.id, title: r.title, code: r.code, mime: r.mime, crumbs: crumbs(map, r.path), at: r.at, due: r.due });
-    return json({ recent: recent.results.map(shape), pinned: pinned.results.map(shape), due: due.results.map(shape), counts, feed });
+    const dueOwn = due.results.map(shape).filter(d => !d.crumbs.some(c => /course/i.test(c))).slice(0, 6);
+    return json({ recent: recent.results.map(shape), pinned: pinned.results.map(shape), due: dueOwn, counts, feed });
   }
   if (path === '/api/activity' && method === 'GET') {
     const before = Number(new URL(request.url).searchParams.get('before')) || null;

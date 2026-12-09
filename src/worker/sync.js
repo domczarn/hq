@@ -21,8 +21,9 @@ async function upsertFolder(env, f, parent, scan) {
     modified = excluded.modified, scan = COALESCE(excluded.scan, folders.scan)`)
     .bind(f.id, parent ? parent.id : null, f.name, path, depth, f.modifiedTime || null, scan ?? null).run();
   if (old && old.path !== path) { // moved: re-root everything below it
-    await env.DB.prepare(`UPDATE folders SET path = ? || substr(path, ?), depth = depth + ? WHERE path LIKE ? AND id != ?`)
-      .bind(path, old.path.length + 1, depth - (old.path.split('/').length - 3), old.path + '%', f.id).run();
+    // substr, not LIKE: D1 rejects LIKE patterns over 50 bytes.
+    await env.DB.prepare(`UPDATE folders SET path = ? || substr(path, ?), depth = depth + ? WHERE substr(path, 1, ?) = ? AND id != ?`)
+      .bind(path, old.path.length + 1, depth - (old.path.split('/').length - 3), old.path.length, old.path, f.id).run();
   }
   return { id: f.id, path, depth };
 }
@@ -50,9 +51,9 @@ export async function removeDoc(env, id) {
 async function removeFolderTree(env, id) {
   const f = await env.DB.prepare('SELECT path FROM folders WHERE id = ?').bind(id).first();
   if (!f) return;
-  const { results } = await env.DB.prepare('SELECT d.id FROM docs d JOIN folders x ON x.id = d.folder_id WHERE x.path LIKE ?').bind(f.path + '%').all();
+  const { results } = await env.DB.prepare('SELECT d.id FROM docs d JOIN folders x ON x.id = d.folder_id WHERE substr(x.path, 1, ?) = ?').bind(f.path.length, f.path).all();
   for (const d of results) await removeDoc(env, d.id);
-  await env.DB.prepare('DELETE FROM folders WHERE path LIKE ?').bind(f.path + '%').run();
+  await env.DB.prepare('DELETE FROM folders WHERE substr(path, 1, ?) = ?').bind(f.path.length, f.path).run();
 }
 
 async function listChildren(env, folderId) {
@@ -80,18 +81,28 @@ async function scanStep(env) {
   }
   const folderId = scan.queue.shift();
   if (folderId) {
-    const parent = await env.DB.prepare('SELECT id, path, depth FROM folders WHERE id = ?').bind(folderId).first();
-    if (parent) for (const f of await listChildren(env, folderId)) {
-      if (f.mimeType === FOLDER) { await upsertFolder(env, f, parent, scan.id); scan.queue.push(f.id); }
-      else if (f.mimeType !== SHORTCUT) await upsertDoc(env, f, folderId, scan.id);
+    try {
+      const parent = await env.DB.prepare('SELECT id, path, depth FROM folders WHERE id = ?').bind(folderId).first();
+      if (parent) for (const f of await listChildren(env, folderId)) {
+        if (f.mimeType === FOLDER) { await upsertFolder(env, f, parent, scan.id); if (!scan.queue.includes(f.id)) scan.queue.push(f.id); }
+        else if (f.mimeType !== SHORTCUT) await upsertDoc(env, f, folderId, scan.id);
+      }
+      scan.folders = (scan.folders || 0) + 1;
+    } catch (e) {
+      // One bad folder must never stall the whole import: retry it later, give up after 3 tries.
+      scan.failed = scan.failed || {};
+      scan.failed[folderId] = (scan.failed[folderId] || 0) + 1;
+      if (scan.failed[folderId] < 3) scan.queue.push(folderId);
+      console.error('scan folder failed', folderId, e.message);
     }
-    scan.folders = (scan.folders || 0) + 1;
   }
   if (!scan.queue.length) {
-    // Anything not seen in this scan is gone from the library.
-    const { results } = await env.DB.prepare('SELECT id FROM docs WHERE scan IS NOT ? ').bind(scan.id).all();
-    for (const d of results) await removeDoc(env, d.id);
-    await env.DB.prepare('DELETE FROM folders WHERE scan IS NOT ?').bind(scan.id).run();
+    // Anything not seen in this scan is gone from the library (skipped if a folder could not be read).
+    if (!scan.failed || !Object.keys(scan.failed).length) {
+      const { results } = await env.DB.prepare('SELECT id FROM docs WHERE scan IS NOT ? ').bind(scan.id).all();
+      for (const d of results) await removeDoc(env, d.id);
+      await env.DB.prepare('DELETE FROM folders WHERE scan IS NOT ?').bind(scan.id).run();
+    }
     await setSetting(env, 'scan', { done: now(), folders: scan.folders });
     await setSetting(env, 'last_sync', now());
     return false;

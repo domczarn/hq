@@ -11,7 +11,8 @@ const fts = (list, op) => list.map(t => `"${t.replace(/"/g, '')}"*`).join(op);
 
 export function scopeSql(user, alias = 'f') {
   if (!user.scope || !user.scope.length) return { sql: '1=1', params: [] };
-  return { sql: '(' + user.scope.map(() => `${alias}.path LIKE ?`).join(' OR ') + ')', params: user.scope.map(id => `%/${id}/%`) };
+  // instr, not LIKE: D1 rejects LIKE patterns over 50 bytes and folder paths get long.
+  return { sql: '(' + user.scope.map(() => `instr(${alias}.path, ?) > 0`).join(' OR ') + ')', params: user.scope.map(id => `/${id}/`) };
 }
 
 let folderCache = { at: 0, map: null };
@@ -47,7 +48,7 @@ export async function search(env, user, query, limit = 24) {
   const titleRows = (await env.DB.prepare(
     `SELECT d.id, d.title, d.code, d.mime, d.summary, f.path FROM docs d JOIN folders f ON f.id = d.folder_id
      WHERE (d.code = ? OR ${list.length ? list.map(() => 'd.title LIKE ?').join(' AND ') : '0'}) AND ${scope.sql} LIMIT 8`)
-    .bind(code, ...list.map(t => `%${t}%`), ...scope.params).all()).results;
+    .bind(code, ...list.map(t => `%${t.slice(0, 40)}%`), ...scope.params).all()).results;
   for (const d of titleRows) out.set(d.id, { id: d.id, title: d.title, code: d.code, mime: d.mime, crumbs: crumbs(map, d.path), titleHit: true, matches: [{ anchor: null, heading: '', snippet: d.summary || '' }], score: -1000 });
   let rows = await rawSearch(env, user, list, ' ', 80);
   if (rows.length < 6) rows = rows.concat(await rawSearch(env, user, list, ' OR ', 80));
