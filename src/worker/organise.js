@@ -44,6 +44,22 @@ export const PLAN = {
     { path: '99 Archive' },
     { path: '99 Archive/Old ! BOOKED & PAID folder', id: '1SvJLWlARtvbFjtB9avAj93XrUs2AzOUz', was: '! BOOKED & PAID' },
     { path: '99 Archive/Old CLIENT Resources folder', id: '1PuinQfvt_uS1xNMtsH7b5RlZdFM-evl4', was: 'CLIENT Resources' },
+    // Dom's original numbered skeleton inside "! SOPs": empty categories become subfolders in the new structure.
+    { path: '06 Fulfilment & Delivery/AI Follow-Up', id: '1CiVlo_liyScdY518LnyMFeWMyrOCL7b5', was: '7. AI Follow-Up' },
+    { path: '06 Fulfilment & Delivery/Database Reactivation', id: '1PXRCYaVaSyOQs9dwElPpPJFYsoopx-s1', was: '8. Database Reactivation.' },
+    { path: '06 Fulfilment & Delivery/Reporting', id: '1f54--TvJZKSnTGnmpXBX4NX3ZmGI4nxL', was: '9. Reporting' },
+    { path: '07 Operations & Finance/KPIs & Dashboards', id: '1kavfA-G9Cp_Q8tKUXEyB-2NC1Qw2i5MV', was: '14. KPIs & Dashboards.' },
+    { path: '12 Brand & Assets/Templates', id: '1iXXLGMNxj6CPIwZobyQioJV-t5I8s0lF', was: '10. Templates & Assets.' },
+    { path: '99 Archive/Old folders' },
+  ],
+  // Old skeleton folders that hold files: their contents move into the matching new folder, then the empty shell is archived.
+  merges: [
+    { id: '129STuP2oXvAEKw-RpXnmLbNa7M6lV7X_', was: '4. Sales', to: '04 Sales' },
+    { id: '1EzxrSttd8RwYU9xHJm5VNJ3a-gJ7E0Ra', was: '5. Client Onboarding.', to: '05 Onboarding' },
+    { id: '10X7zo8XqsZxhhGy_6dOaJbN04XavAwct', was: '11. Contracts & Legal.', to: '09 Legal/Contracts & Policies' },
+    { id: '13WIuZuWi9JbGRyQROR1b3p-LlBxBpkzG', was: '12. Finance & Admin.', to: '07 Operations & Finance' },
+    { id: '1OinRwufKMrywj264qWvbZjnwJLuMtZ4t', was: '13. Hiring & Team Training.', to: '08 Team & Hiring' },
+    { id: '1Qe2puUqJwycj0wTr_yvhAEplRTbcmrv8', was: '99. Archive.', to: '99 Archive' },
   ],
   files: [
     ['00 Start Here', '1I53_QLUfgMLmM-Q9pfl5GN4lLsIEopb0ei9eHilg3q8', 'Booked & Paid - Foundations SOP'],
@@ -108,6 +124,7 @@ function ops() {
   const list = [{ type: 'root' }];
   for (const f of PLAN.folders) list.push({ type: 'folder', ...f });
   for (const [to, id, title, rename] of PLAN.files) list.push({ type: 'file', to, id, title, rename });
+  for (const m of PLAN.merges) list.push({ type: 'merge', ...m });
   return list;
 }
 
@@ -115,7 +132,8 @@ export function preview() {
   const groups = {};
   for (const f of PLAN.folders) groups[f.path] = { path: f.path, from: f.was || null, files: [] };
   for (const [to, id, title, rename] of PLAN.files) groups[to].files.push({ id, title: title.trim(), rename: rename || null });
-  return { root: PLAN.root, groups: Object.values(groups), totals: { folders: PLAN.folders.length, files: PLAN.files.length } };
+  for (const m of PLAN.merges) groups[m.to].files.push({ id: m.id, title: `Everything in "${m.was}"`, rename: null });
+  return { root: PLAN.root, groups: Object.values(groups), totals: { folders: PLAN.folders.length, files: PLAN.files.length + PLAN.merges.length } };
 }
 
 const patch = (env, id, params, body) => gjson(env, DRIVE + '/files/' + id + q({ supportsAllDrives: 'true', fields: 'id,name,parents', ...params }),
@@ -158,6 +176,17 @@ async function runOp(env, op, state) {
     state.paths[op.path] = made.id;
     return `${op.path}: created`;
   }
+  if (op.type === 'merge') {
+    const target = state.paths[op.to], archive = state.paths['99 Archive/Old folders'];
+    if (!target || !archive) throw new Error('target folder missing');
+    let src;
+    try { src = await get(env, op.id); } catch (e) { if (/not found/i.test(e.message)) return `${op.was}: already gone`; throw e; }
+    if (src.trashed) return `${op.was}: in Drive bin, skipped`;
+    const kids = await gjson(env, DRIVE + '/files' + q({ q: `'${op.id}' in parents and trashed = false`, fields: 'files(id,name)', pageSize: '1000', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' }));
+    for (const k of kids.files || []) await moveInto(env, k.id, target, null);
+    await moveInto(env, op.id, archive, `${op.was.replace(/\.$/, '')} (old, emptied)`);
+    return `${op.was}: ${kids.files?.length || 0} items → ${op.to}`;
+  }
   const parentId = state.paths[op.to];
   if (!parentId) throw new Error('target folder missing');
   return `${(op.rename || op.title).trim()} → ${op.to}: ${await moveInto(env, op.id, parentId, op.rename)}`;
@@ -186,10 +215,10 @@ export async function organiseStep(env, userId = null) {
     try { state.log.push({ ok: true, text: await runOp(env, op, state) }); }
     catch (e) {
       state.errors++;
-      const what = op.type === 'file' ? (op.rename || op.title).trim() : op.path || 'library folder';
+      const what = op.type === 'file' ? (op.rename || op.title).trim() : op.type === 'merge' ? op.was : op.path || 'library folder';
       const why = /insufficient|permission|forbidden|cannotMove|owner/i.test(e.message) ? 'Drive would not let the connected account move it (not owned by you?)' : e.message;
       state.log.push({ ok: false, text: `${what}: ${why}` });
-      if (op.type !== 'file' && op.type !== 'root' && op.id) state.paths[op.path] ||= op.id;
+      if (op.type === 'folder' && op.id) state.paths[op.path] ||= op.id;
     }
     state.i++;
   }
