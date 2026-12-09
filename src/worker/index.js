@@ -5,7 +5,8 @@ import { currentUser, handleAuth, handleUsers } from './auth.js';
 import { handleGoogleAuth } from './google.js';
 import { handleSearch } from './search.js';
 import { handleSops } from './sops.js';
-import { handleOrganise } from './organise.js';
+import { handleOrganise, organiseStep } from './organise.js';
+import { getSetting, setSetting } from './util.js';
 import { syncTick } from './sync.js';
 
 const SECURITY = {
@@ -57,7 +58,15 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
       await ensureSchema(env);
-      try { await syncTick(env, { docs: 4, budgetMs: 25000 }); }
+      try {
+        const req = await getSetting(env, 'organise_request');
+        if (req && !req.done) {
+          const st = await organiseStep(env, req.by || null);
+          if (st.finished) await setSetting(env, 'organise_request', { ...req, done: Date.now() });
+          return;
+        }
+        await syncTick(env, { docs: 12, budgetMs: 25000 });
+      }
       catch (e) { console.error('sync failed', e.stack || e); }
     })());
   },

@@ -169,32 +169,38 @@ export async function handleOrganise(request, env, path, user) {
   if (path === '/api/organise' && request.method === 'GET') return json({ preview: preview(), state: await getSetting(env, 'organise', null) });
   if (path === '/api/organise/step' && request.method === 'POST') {
     await requireConnected(env);
-    const list = ops();
-    let state = await getSetting(env, 'organise', null);
-    if (!state || state.finished) state = { i: 0, paths: {}, log: [], errors: 0, started: now() };
-    const t0 = Date.now();
-    while (state.i < list.length && Date.now() - t0 < 15000) {
-      const op = list[state.i];
-      try { state.log.push({ ok: true, text: await runOp(env, op, state) }); }
-      catch (e) {
-        state.errors++;
-        const what = op.type === 'file' ? (op.rename || op.title).trim() : op.path || 'library folder';
-        const why = /insufficient|permission|forbidden|cannotMove|owner/i.test(e.message) ? 'Drive would not let the connected account move it (not owned by you?)' : e.message;
-        state.log.push({ ok: false, text: `${what}: ${why}` });
-        if (op.type !== 'file' && op.type !== 'root' && op.id) state.paths[op.path] ||= op.id;
-      }
-      state.i++;
-    }
-    state.total = list.length;
-    if (state.i >= list.length) {
-      state.finished = now();
-      await setSetting(env, 'library_root', PLAN.root.id);
-      await setSetting(env, 'scan', {}); // rescan the new structure
-      await logActivity(env, user.id, 'drive-organised', null, { moved: list.length - state.errors, errors: state.errors });
-    }
-    state.log = state.log.slice(-400);
-    await setSetting(env, 'organise', state);
-    return json({ state });
+    return json({ state: await organiseStep(env, user.id) });
   }
   return null;
+}
+
+// One slice of the reorganisation (about 15 seconds of Drive calls). Used by the Settings screen and by the cron
+// when an admin has queued it (settings key organise_request).
+export async function organiseStep(env, userId = null) {
+  const list = ops();
+  let state = await getSetting(env, 'organise', null);
+  if (!state || state.finished) state = { i: 0, paths: {}, log: [], errors: 0, started: now() };
+  const t0 = Date.now();
+  while (state.i < list.length && Date.now() - t0 < 15000) {
+    const op = list[state.i];
+    try { state.log.push({ ok: true, text: await runOp(env, op, state) }); }
+    catch (e) {
+      state.errors++;
+      const what = op.type === 'file' ? (op.rename || op.title).trim() : op.path || 'library folder';
+      const why = /insufficient|permission|forbidden|cannotMove|owner/i.test(e.message) ? 'Drive would not let the connected account move it (not owned by you?)' : e.message;
+      state.log.push({ ok: false, text: `${what}: ${why}` });
+      if (op.type !== 'file' && op.type !== 'root' && op.id) state.paths[op.path] ||= op.id;
+    }
+    state.i++;
+  }
+  state.total = list.length;
+  if (state.i >= list.length) {
+    state.finished = now();
+    await setSetting(env, 'library_root', PLAN.root.id);
+    await setSetting(env, 'scan', {}); // rescan the new structure
+    await logActivity(env, userId, 'drive-organised', null, { moved: list.length - state.errors, errors: state.errors });
+  }
+  state.log = state.log.slice(-400);
+  await setSetting(env, 'organise', state);
+  return state;
 }
