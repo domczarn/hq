@@ -9,6 +9,7 @@
   "dependencies": {
     "@simplewebauthn/browser": "^13.3.0",
     "@simplewebauthn/server": "^13.3.3",
+    "fflate": "^0.8.4",
     "geist": "^1.9.2",
     "preact": "^11.3.0",
     "unpdf": "^3.0.0"

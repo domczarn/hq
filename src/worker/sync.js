@@ -28,7 +28,10 @@ async function upsertFolder(env, f, parent, scan) {
   return { id: f.id, path, depth };
 }
 
+const junk = f => /^\./.test(f.name || '') || /^(Thumbs\.db|desktop\.ini)$/i.test(f.name || '');
+
 async function upsertDoc(env, f, folderId, scan) {
+  if (junk(f)) return; // .DS_Store and friends from Mac/Windows uploads
   const editable = f.mimeType === GDOC && f.capabilities?.canEdit !== false ? 1 : 0;
   await env.DB.prepare(`INSERT INTO docs (id, folder_id, title, mime, remote_version, drive_modified, web_url, size, scan, editable, needs_sync, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
@@ -194,6 +197,16 @@ async function fetchContent(env, doc) {
     if (!res.ok) throw new Error('download ' + res.status);
     const text = await res.text();
     return { html: m === 'text/html' ? (await cleanHtml(text)).html : textToHtml(text), kind: 'text' };
+  }
+  if (m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || m === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+    if ((doc.size || 0) > 40_000_000) return { html: '', kind: 'file', note: 'This file is too large to read in HQ. Open it in Drive.' };
+    const res = await gfetch(env, DRIVE + '/files/' + doc.id + q({ alt: 'media', supportsAllDrives: 'true' }));
+    if (!res.ok) throw new Error('download ' + res.status);
+    const { officeToHtml } = await import('./office.js');
+    const html = officeToHtml(await res.arrayBuffer(), m);
+    const word = m.includes('word');
+    return html ? { html, kind: 'office', note: `Text from the ${word ? 'Word document' : 'PowerPoint slides'}. Open it in Drive for the original layout.` }
+      : { html: '', kind: 'file', note: 'No readable text in this file. Open it in Drive.' };
   }
   if (m === 'application/pdf') {
     if ((doc.size || 0) > 40_000_000) return { html: '', kind: 'file', note: 'This PDF is too large to read in HQ. Open it in Drive.' };

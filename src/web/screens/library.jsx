@@ -16,7 +16,7 @@ export function useLibrary() {
     for (const f of lib.folders) { byId.set(f.id, f); if (!byParent.has(f.parent_id)) byParent.set(f.parent_id, []); byParent.get(f.parent_id).push(f); }
     for (const d of lib.docs) { if (!docsIn.has(d.folder_id)) docsIn.set(d.folder_id, []); docsIn.get(d.folder_id).push(d); }
     const count = new Map();
-    const total = id => { if (count.has(id)) return count.get(id); let n = (docsIn.get(id) || []).length; for (const k of byParent.get(id) || []) n += total(k.id); count.set(id, n); return n; };
+    const total = id => { if (count.has(id)) return count.get(id); let n = (docsIn.get(id) || []).filter(d => !/^(image|video)\//.test(d.mime || '')).length; for (const k of byParent.get(id) || []) n += total(k.id); count.set(id, n); return n; };
     const root = byId.get(lib.root) || lib.folders.find(f => f.depth === 0) || null;
     const chain = id => { const out = []; let f = byId.get(id); while (f && f.id !== root?.id) { out.unshift(f); f = byId.get(f.parent_id); } return out; };
     return { lib, root, byParent, byId, docsIn, total, chain, error };
@@ -72,7 +72,10 @@ export function Library({ folderId }) {
   if (!folder) return <ErrorBox error={{ message: 'That folder is not in the library any more.' }} />;
   const sub = (L.byParent.get(id) || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
   const fl = filter.trim().toLowerCase();
-  const docs = (L.docsIn.get(id) || []).filter(d => !fl || d.title.toLowerCase().includes(fl) || (d.code || '').toLowerCase().includes(fl)).sort(SORTS[sort]);
+  const all = (L.docsIn.get(id) || []).filter(d => !fl || d.title.toLowerCase().includes(fl) || (d.code || '').toLowerCase().includes(fl)).sort(SORTS[sort]);
+  // Images and videos sit in their own collapsible group so the SOPs come first.
+  const isMedia = d => /^(image|video)\//.test(d.mime || '');
+  const docs = all.filter(d => !isMedia(d)), media = all.filter(isMedia);
   const editor = user.role !== 'viewer';
   const isRoot = id === L.root.id;
   let i = 0;
@@ -105,7 +108,11 @@ export function Library({ folderId }) {
               <span class="t"><b>{d.title}</b><small>{d.drive_modified ? 'Updated ' + ago(d.drive_modified) : ''}{d.words ? ` · ${d.words.toLocaleString()} words` : ''}{!d.synced_at ? ' · importing…' : ''}</small></span>
               <span class="meta">{d.sync_error && <span class="chip bad">Sync issue</span>}{due && due.cls !== 'ok' && <span class={'chip ' + due.cls}>{due.text}</span>}{d.code && <span class="chip code">{d.code}</span>}</span>
             </Link>); })}
-          {!sub.length && !docs.length && <div class="empty">{fl ? 'Nothing here matches that filter.' : 'This folder is empty.'}</div>}
+          {media.length > 0 && <details class="media-group" open={!docs.length && !sub.length}>
+            <summary class="row"><span class="fi"><Icon name="eye" /></span><span class="t"><b>Images{media.some(d => d.mime.startsWith('video/')) ? ' & videos' : ''}</b><small>{media.length} files</small></span><Icon name="chevR" class="chev" /></summary>
+            {media.map(d => <Link key={d.id} href={'/sops/d/' + d.id} class="row" style="padding-left:24px"><span class="fi"><Icon name="file" /></span><span class="t"><b>{d.title}</b><small>{d.drive_modified ? 'Updated ' + ago(d.drive_modified) : ''}</small></span></Link>)}
+          </details>}
+          {!sub.length && !all.length && <div class="empty">{fl ? 'Nothing here matches that filter.' : 'This folder is empty.'}</div>}
         </div></div>
       </div>
       <NewDocSheet open={sheet === 'doc'} onClose={() => { setSheet(null); if (r.query.get('new')) navigate(r.path, { replace: true, transition: false }); }} L={L} folderId={id} />

@@ -502,3 +502,8 @@ mark{background:#a78bfa33;color:#f5f3ff;border-radius:4px;padding:0 2px}
 .tpl button{display:grid;gap:2px;text-align:left;padding:12px 14px;border-radius:14px;border:1px solid var(--line);background:var(--bg2);color:var(--text);transition:all .25s var(--ease)}
 .tpl button.on{border-color:var(--violet);background:var(--violetBg)}
 .tpl b{font-size:14px;font-weight:550}.tpl small{color:var(--muted);font-size:12.5px}
+
+.media-group>summary{list-style:none;cursor:pointer}
+.media-group>summary::-webkit-details-marker{display:none}
+.media-group[open]>summary .chev{transform:rotate(90deg)}
+.media-group>a{animation:rise .4s var(--spring) backwards}
