@@ -195,6 +195,15 @@ async function fetchContent(env, doc) {
     const text = await res.text();
     return { html: m === 'text/html' ? (await cleanHtml(text)).html : textToHtml(text), kind: 'text' };
   }
+  if (m === 'application/pdf') {
+    if ((doc.size || 0) > 40_000_000) return { html: '', kind: 'file', note: 'This PDF is too large to read in HQ. Open it in Drive.' };
+    const res = await gfetch(env, DRIVE + '/files/' + doc.id + q({ alt: 'media', supportsAllDrives: 'true' }));
+    if (!res.ok) throw new Error('download ' + res.status);
+    const { pdfToHtml } = await import('./pdf.js'); // pdf.js only loads when a PDF needs reading
+    const { html } = await pdfToHtml(await res.arrayBuffer());
+    if (!html) return { html: '', kind: 'file', note: 'This PDF has no readable text (probably scanned images). Open it in Drive.' };
+    return { html, kind: 'pdf' };
+  }
   return { html: '', kind: 'file', note: 'This file type opens in Google Drive.' };
 }
 

@@ -43,6 +43,8 @@ export function Doc({ id }) {
   const L = useLibrary();
   const body = useRef();
   const [run, setRun] = useState(false), [details, setDetails] = useState(false), [pinned, setPinned] = useState(false);
+  // PDFs open on the original; arriving from search or Ask HQ (with a section in the link) opens the text so it can highlight.
+  const [pdfView, setPdfView] = useState(() => r.hash ? 'text' : 'pdf');
   useEffect(() => { if (d) setPinned(d.pinned); }, [d]);
   useEffect(() => { if (d?.html && r.hash) setTimeout(() => flashTo(r.hash, body.current), 120); }, [d?.html, r.hash]);
   if (error) return <div class="page-enter"><ErrorBox error={error} /><Link class="btn" href="/sops"><Icon name="chevL" />Back to the library</Link></div>;
@@ -83,9 +85,13 @@ export function Doc({ id }) {
               '-', d.webUrl && { icon: 'drive', label: 'Open in Google Drive', href: d.webUrl },
             ]} />
           </div>
-          {isFile && d.webUrl && !d.pending
-            ? <div><div class="prose" dangerouslySetInnerHTML={{ __html: d.html }} /><iframe src={d.webUrl.replace(/\/(edit|view)[^/]*$/, '/preview')} style="width:100%;height:75vh;border:1px solid var(--line);border-radius:16px;background:#fff" title={d.title} loading="lazy" /></div>
-            : <div ref={body} class="prose" dangerouslySetInnerHTML={{ __html: d.html || '<p class="hq-note">Importing this SOP from Google Drive…</p>' }} />}
+          {d.mime === 'application/pdf' && !isFile && <div class="segmented" style="max-width:260px;margin-bottom:16px">
+            <button class={pdfView === 'pdf' ? 'on' : ''} onClick={() => setPdfView('pdf')}>PDF</button>
+            <button class={pdfView === 'text' ? 'on' : ''} onClick={() => setPdfView('text')}>Searchable text</button>
+          </div>}
+          {(isFile || (d.mime === 'application/pdf' && pdfView === 'pdf')) && d.webUrl && !d.pending &&
+            <div>{isFile && <div class="prose" dangerouslySetInnerHTML={{ __html: d.html }} />}<iframe src={d.webUrl.replace(/\/(edit|view)[^/]*$/, '/preview')} style="width:100%;height:78vh;border:1px solid var(--line);border-radius:16px;background:#fff" title={d.title} loading="lazy" /></div>}
+          {!isFile && <div ref={body} class="prose" hidden={d.mime === 'application/pdf' && pdfView === 'pdf'} dangerouslySetInnerHTML={{ __html: d.html || '<p class="hq-note">Importing this SOP from Google Drive…</p>' }} />}
         </article>
         <aside class="toc">
           <Toc container={body} html={d.html} />

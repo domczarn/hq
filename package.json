@@ -10,7 +10,8 @@
     "@simplewebauthn/browser": "^13.3.0",
     "@simplewebauthn/server": "^13.3.3",
     "geist": "^1.9.2",
-    "preact": "^11.3.0"
+    "preact": "^11.3.0",
+    "unpdf": "^3.0.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
