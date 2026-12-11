@@ -56,6 +56,7 @@ export function Clients() {
               {c.status === 'onboarding' ? <small>{c.tasksDone}/{c.tasksTotal} setup</small> : <small>{c.week ? `${c.week.shown || 0}/${c.week.booked || 0} shown this week` : 'No data this week'}</small>}
               {admin && (c.owed || 0) > 0 && <span class="chip warn">{usd(c.owed)} owed</span>}
               {c.ghl_error && <span class="chip bad">GHL error</span>}
+              {c.constraint && <span class={'chip cons k-' + c.constraint.key} title="The stage capping this client's results">{c.constraint.key === 'scale' ? 'Ready to scale' : c.constraint.key === 'tracking' ? 'Needs data' : 'Constraint: ' + c.constraint.title}</span>}
             </div>
             <span class={'chip ' + STATUS[c.status][1]}>{STATUS[c.status][0]}</span>
             <Icon name="chevR" class="chev" />
@@ -247,7 +248,7 @@ export function ClientPage({ id, tab }) {
   const admin = user.role === 'admin';
   const q = useAsync(() => api('/api/clients/' + id), [id]);
   const d = q.data, c = d?.client;
-  const tabs = [['overview', 'Overview'], ['onboarding', 'Onboarding'], ...(admin ? [['billing', 'Billing']] : []), ['performance', 'Performance'], ['area', 'Service area'], ['details', 'Details & GHL']];
+  const tabs = [['overview', 'Overview'], ['funnel', 'Funnel'], ['onboarding', 'Onboarding'], ...(admin ? [['billing', 'Billing']] : []), ['performance', 'Performance'], ['area', 'Service area'], ['details', 'Details & GHL']];
   const t = tabs.some(x => x[0] === tab) ? tab : 'overview';
   const patch = async body => { try { await api('/api/clients/' + id, { method: 'PATCH', body }); q.reload(); return true; } catch (e) { toast(e.message, 'bad', 5000); return false; } };
   if (q.error) return <div class="page-enter"><ErrorBox error={q.error} /><Link href="/clients" class="btn">Back to clients</Link></div>;
@@ -267,6 +268,7 @@ export function ClientPage({ id, tab }) {
       </div>
       <nav class="tabs">{tabs.map(([k, l]) => <Link key={k} href={`/clients/${id}/${k}`} class={t === k ? 'on' : ''}>{t === k && <span class="pill" />}{l}{k === 'onboarding' && doneCount < total ? <span class="tcount">{doneCount}/{total}</span> : null}</Link>)}</nav>
       {t === 'overview' && <Overview d={d} admin={admin} id={id} reload={q.reload} />}
+      {t === 'funnel' && <Funnel c={c} id={id} />}
       {t === 'onboarding' && <Onboarding d={d} id={id} reload={q.reload} />}
       {t === 'billing' && admin && <Billing d={d} id={id} reload={q.reload} />}
       {t === 'performance' && <Performance d={d} id={id} reload={q.reload} />}
@@ -289,6 +291,7 @@ function Overview({ d, admin, id, reload }) {
   const sync = async () => { setSyncing(true); try { const r = await api(`/api/clients/${id}/ghl/sync`, { method: 'POST', body: {} }); toast(`Pulled ${r.events} appointments from GHL`); reload(); } catch (e) { toast(e.message, 'bad', 6000); } setSyncing(false); };
   return (
     <div class="setgrid wide">
+      <ConstraintCard id={id} />
       <div class="stats rise" style="margin:0">
         <div><b>{m4.shown}</b><small>Shown, last 4 weeks</small></div>
         <div><b>{pct(m4.shown, m4.booked)}</b><small>Show rate ({m4.booked} booked)</small></div>
@@ -514,9 +517,10 @@ function Details({ d, admin, id, patch, reload }) {
         <h2>GoHighLevel connection</h2>
         <p>{c.ghl_connected ? <><span class="chip ok">Connected</span> {c.ghl_synced_at ? `Last synced ${ago(c.ghl_synced_at)}.` : ''}</> : 'Pulls appointments and show-ups from the client\'s sub-account every 30 minutes.'}</p>
         {c.ghl_error && <div class="error-box">{c.ghl_error}</div>}
+        {c.ghl_warn && !c.ghl_error && <div class="warn-box">{c.ghl_warn}</div>}
         <ol class="how">
           <li>In GHL, switch to the client's sub-account → <b>Settings</b> → <b>Private Integrations</b> → <b>Create new integration</b></li>
-          <li>Name it <b>Booked &amp; Paid HQ</b>, tick <b>View Calendars</b>, <b>View Calendar Events</b> and <b>View Contacts</b> → <b>Create</b> → copy the token</li>
+          <li>Name it <b>Booked &amp; Paid HQ</b>, tick <b>View Calendars</b>, <b>View Calendar Events</b>, <b>View Contacts</b>, <b>View Conversations</b>, <b>View Conversation Messages</b> and <b>View Opportunities</b> → <b>Create</b> → copy the token</li>
           <li>Location ID: <b>Settings</b> → <b>Business Profile</b> → copy <b>Location ID</b> (it's also the code after <b>/location/</b> in the browser address bar)</li>
         </ol>
         <label class="field"><span>Location ID</span><input class="input mono" value={f.ghl_location_id} onInput={set('ghl_location_id')} placeholder="e.g. ve9EPM428h8vShlRW1KT" /></label>
@@ -709,5 +713,130 @@ export function ZipFinder({ client, onSaved }) {
         </div>
       </>}
     </div>
+  );
+}
+
+
+// ---------- Constraint engine UI ----------
+const money = c => c == null ? '–' : '$' + Math.round(c / 100).toLocaleString('en-US');
+const fmtStage = st => st.value == null ? '–' : st.unit === '$' ? '$' + Math.round(st.value) : st.unit === 'min' ? (st.value < 60 ? st.value + ' min' : r0(st.value / 60) + ' h') : st.value + '%';
+const fmtTarget = st => st.unit === '$' ? '$' + st.target : st.unit === 'min' ? st.target + ' min' : st.target + '%';
+const r0 = x => Math.round(x * 10) / 10;
+
+export function ConstraintCard({ id, compact }) {
+  const q = useAsync(() => api(`/api/clients/${id}/funnel`), [id]);
+  const d = q.data;
+  if (q.error) return null;
+  if (!d) return <section class="ccard rise skeleton" style="height:150px" />;
+  const k = d.constraint;
+  const gate = ['tracking', 'capacity', 'budget'].includes(k.key);
+  return (
+    <section class={'ccard rise k-' + k.key}>
+      <div class="cc-top">
+        <span class="cc-eyebrow">{k.key === 'scale' ? 'No constraint found' : gate ? 'Fix first' : 'The constraint'}</span>
+        <Link href={`/clients/${id}/funnel`} class="btn ghost sm">Full funnel<Icon name="chevR" /></Link>
+      </div>
+      <h2>{k.title}{k.stage && k.stage.value != null && !gate ? <span class="cc-val"> {fmtStage(k.stage)} <small>vs {fmtTarget(k.stage)} target</small></span> : null}</h2>
+      <p class="cc-why">{k.why}</p>
+      {(k.extraShown || k.extraJobs) ? <div class="cc-win">
+        {k.extraShown ? <div><b>+{k.extraShown}</b><small>shown appts / month</small></div> : null}
+        {k.extraJobs ? <div><b>+{k.extraJobs}</b><small>jobs / month for the client</small></div> : null}
+        {k.clientRevenue ? <div><b>{money(k.clientRevenue)}</b><small>client revenue / month</small></div> : null}
+        {k.yourFees ? <div><b>{money(k.yourFees)}</b><small>your fees / month</small></div> : null}
+      </div> : null}
+      {!compact && <ul class="cc-fix">{k.fixes.map(f => <li key={f}><Icon name="check" />{f}</li>)}</ul>}
+      <div class="cc-act">
+        {k.sop ? <Link href={`/sops/d/${k.sop.id}`} class="btn violet"><Icon name="book" />Open SOP: {k.sop.title}</Link> : <Link href={`/ask?q=${encodeURIComponent('How do I fix ' + k.title.toLowerCase() + ' for a deck builder client?')}`} class="btn violet"><Icon name="spark" />Ask HQ how to fix it</Link>}
+        {d.missing.length ? <span class="cc-miss">For a sharper diagnosis: {d.missing.join(' · ')}</span> : null}
+      </div>
+    </section>
+  );
+}
+
+function Funnel({ c, id }) {
+  const q = useAsync(() => api(`/api/clients/${id}/funnel`), [id]);
+  const lq = useAsync(() => api(`/api/clients/${id}/leads`), [id]);
+  const [edit, setEdit] = useState(false), [filter, setFilter] = useState('all');
+  const d = q.data;
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!d) return <div class="empty"><span class="spinner" /></div>;
+  const leads = (lq.data?.leads || []).filter(l => filter === 'all' ? true : filter === 'slow' ? (l.touched_at ? (l.touched_at - l.created_at) > 5 * 60000 : true) : filter === 'unbooked' ? !l.booked_at : filter === 'noshow' ? l.appt_status === 'noshow' : filter === 'won' ? l.opp_status === 'won' : true);
+  const mins = l => l.touched_at ? Math.max(0, Math.round((l.touched_at - l.created_at) / 60000)) : null;
+  return (
+    <div class="setgrid wide">
+      <ConstraintCard id={id} />
+      <section class="setcard rise" style="--i:1">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap">
+          <div><h2>Funnel, last 28 days</h2><p>Every stage against its target. Red is far off, amber is close, green is on target.</p></div>
+          <button class="btn sm" onClick={() => setEdit(true)}><Icon name="settings" />Targets</button>
+        </div>
+        {d.warn && <div class="warn-box">{d.warn}</div>}
+        <div class="fstrip">{d.stages.map((st, i) => (
+          <div key={st.key} class={'fst s-' + st.status + (d.constraint.key === st.key ? ' is-c' : '')} style={`--i:${i}`} title={st.source}>
+            <small>{st.label}</small>
+            <b>{fmtStage(st)}</b>
+            <span class="tg">target {fmtTarget(st)}</span>
+            <span class="ct">{st.status === 'nodata' ? 'not enough data' : st.counts}</span>
+            {st.key === 'show' && st.gapDays != null && <span class="ct">booked {st.gapDays} days out</span>}
+            {d.constraint.key === st.key && <span class="cflag">Constraint</span>}
+          </div>))}
+        </div>
+        <div class="fflow">
+          <span><b>{d.flow.leads}</b> leads</span><Icon name="chevR" /><span><b>{d.flow.shown}</b> shown / mo</span><Icon name="chevR" /><span><b>{d.flow.jobs}</b> jobs / mo</span>
+          {d.flow.avgJob ? <><Icon name="chevR" /><span><b>{money(d.flow.jobs * d.flow.avgJob)}</b> client revenue</span></> : null}
+          {d.flow.spend ? <span class="dim" style="margin-left:auto">{money(d.flow.spend)} ad spend</span> : null}
+        </div>
+      </section>
+      {d.ads?.length > 0 && <section class="setcard rise" style="--i:2">
+        <h2>Ads, last 7 days</h2><p>Tired = click rate down 20%+ on the week before while people see it 2+ times. Replace those first.</p>
+        <div class="adtable">
+          <div class="ah"><span>Ad</span><span>Spend</span><span>CTR</span><span>vs last wk</span><span>Freq</span><span>Leads</span><span>CPL</span></div>
+          {d.ads.map(a => { const ch = a.ctr_prev ? (a.ctr / a.ctr_prev - 1) * 100 : null; return (
+            <div key={a.ad_id} class={'ar' + (a.tired ? ' tired' : '')}>
+              <span class="an">{a.name}{a.tired && <span class="chip warn">Tired</span>}</span>
+              <span>{money(a.spend)}</span><span>{a.ctr != null ? (a.ctr * 100).toFixed(2) + '%' : '–'}</span>
+              <span class={ch == null ? '' : ch < -15 ? 'neg' : ch > 5 ? 'pos' : ''}>{ch == null ? '–' : (ch > 0 ? '+' : '') + Math.round(ch) + '%'}</span>
+              <span>{a.frequency ? a.frequency.toFixed(1) : '–'}</span><span>{a.leads || 0}</span><span>{a.leads ? money(a.spend / a.leads) : '–'}</span>
+            </div>); })}
+        </div>
+      </section>}
+      <section class="setcard rise" style="--i:3">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap">
+          <div><h2>Lead timeline</h2><p>Every lead from GHL: how fast they got a reply, whether they booked, showed and bought.</p></div>
+          <div class="segmented filt" style="width:auto">{[['all', 'All'], ['slow', 'Slow reply'], ['unbooked', 'Not booked'], ['noshow', 'No-show'], ['won', 'Won']].map(([k, l]) => <button key={k} class={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>)}</div>
+        </div>
+        {!lq.data ? <div class="empty"><span class="spinner" /></div> : !leads.length ? <div class="empty">{c.ghl_connected ? 'No leads in this view.' : 'Connect GHL to see every lead here.'}</div> :
+          <div class="ltable">
+            <div class="lh"><span>Lead</span><span>Came in</span><span>First reply</span><span>Booked</span><span>Appointment</span><span>Outcome</span></div>
+            {leads.slice(0, 150).map(l => { const mn = mins(l); return (
+              <div key={l.contact_id} class="lr">
+                <span class="ln"><b>{l.name}</b><small>{[l.source, l.ad].filter(Boolean).join(' · ') || 'Unknown source'}</small></span>
+                <span>{new Date(l.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</span>
+                <span>{mn == null ? <span class="chip">{l.created_at < Date.now() - 21 * 86400000 ? 'Not tracked' : 'No reply yet'}</span> : <span class={'chip ' + (mn <= 5 ? 'ok' : mn <= 30 ? 'warn' : 'bad')}>{mn < 60 ? mn + ' min' : Math.round(mn / 60) + ' h'}{l.touch_auto ? ' · auto' : ''}</span>}</span>
+                <span>{l.booked_at ? <span class="chip ok">Booked</span> : <span class="dim">–</span>}</span>
+                <span>{l.appt_at ? new Date(l.appt_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '–'}</span>
+                <span>{l.opp_status === 'won' ? <span class="chip ok">Won {l.value ? money(l.value) : ''}</span> : l.appt_status === 'showed' ? <span class="chip">Showed</span> : l.appt_status === 'noshow' ? <span class="chip bad">No-show</span> : l.appt_status === 'cancelled' ? <span class="chip">Cancelled</span> : l.opp_status === 'lost' ? <span class="chip">Lost</span> : <span class="dim">Open</span>}</span>
+              </div>); })}
+          </div>}
+      </section>
+      {edit && <TargetsSheet c={c} d={d} id={id} onClose={() => setEdit(false)} onDone={() => { q.reload(); }} />}
+    </div>
+  );
+}
+
+function TargetsSheet({ c, d, id, onClose, onDone }) {
+  const keys = [['ctr', 'Ad click rate (%)'], ['cvr', 'Click → lead (%)'], ['cpl', 'Cost per lead ($)'], ['speed', 'Speed to lead (minutes)'], ['book', 'Lead → booked (%)'], ['show', 'Show rate (%)'], ['close', 'Close rate (%)']];
+  const [f, setF] = useState({ ...Object.fromEntries(keys.map(([k]) => [k, String(d.targets[k])])), avg_job_value: c.avg_job_value != null ? String(c.avg_job_value / 100) : '', booked_out_weeks: c.booked_out_weeks != null ? String(c.booked_out_weeks) : '' });
+  const set = k => e => setF({ ...f, [k]: e.target.value.replace(/[^\d.]/g, '') });
+  const go = async close => { try { await api(`/api/clients/${id}/targets`, { method: 'PUT', body: f }); toast('Targets saved'); close(); onDone(); } catch (e) { toast(e.message, 'bad'); } };
+  return (
+    <Sheet open onClose={onClose} title="Targets and client facts" sub="Defaults come from 2026 industry benchmarks. Change any to fit this client."
+      footer={close => <><button class="btn ghost" onClick={close}>Cancel</button><button class="btn primary" onClick={() => go(close)}>Save</button></>}>
+      <div class="g2">
+        <label class="field"><span>Average job value ($)</span><input class="input" inputMode="decimal" value={f.avg_job_value} onInput={set('avg_job_value')} placeholder="14000" /><small>Used until GHL has 2+ won jobs with values.</small></label>
+        <label class="field"><span>Weeks booked out</span><input class="input" inputMode="numeric" value={f.booked_out_weeks} onInput={set('booked_out_weeks')} placeholder="3" /><small>6+ makes capacity the constraint.</small></label>
+      </div>
+      <div class="g2">{keys.map(([k, l]) => <label key={k} class="field"><span>{l}</span><input class="input" inputMode="decimal" value={f[k]} onInput={set(k)} /><small>{d.stages.find(s => s.key === k)?.source}</small></label>)}</div>
+    </Sheet>
   );
 }

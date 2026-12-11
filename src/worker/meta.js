@@ -20,6 +20,48 @@ async function mget(env, cfg, path, params = {}) {
 }
 
 const act = id => 'act_' + String(id).replace(/^act_/, '').trim();
+const LEAD_TYPES = ['lead', 'onsite_conversion.lead_grouped', 'offsite_conversion.fb_pixel_lead'];
+// Meta reports the same lead under several action types; take the first that exists.
+function leadsOf(actions) {
+  if (!Array.isArray(actions)) return 0;
+  for (const t of LEAD_TYPES) { const a = actions.find(x => x.action_type === t); if (a) return Number(a.value || 0); }
+  return 0;
+}
+
+async function insightsAll(env, cfg, params) {
+  const out = [];
+  let d = await mget(env, cfg, `${act(cfg.account)}/insights`, params);
+  for (let i = 0; i < 20; i++) { out.push(...(d.data || [])); if (!d.paging?.next) break; d = await mget(env, cfg, d.paging.next); }
+  return out;
+}
+
+async function syncAds(env, cfg, owner) {
+  const ids = [...owner.keys()], day = 86400000, f = t => new Date(t).toISOString().slice(0, 10);
+  const filtering = JSON.stringify([{ field: 'campaign.id', operator: 'IN', value: ids }]);
+  const base = { level: 'ad', limit: '500', filtering };
+  const [cur, prev] = await Promise.all([
+    insightsAll(env, cfg, { ...base, fields: 'ad_id,ad_name,campaign_id,spend,impressions,inline_link_clicks,frequency,actions', time_range: JSON.stringify({ since: f(Date.now() - 7 * day), until: f(Date.now()) }) }),
+    insightsAll(env, cfg, { ...base, fields: 'ad_id,impressions,inline_link_clicks', time_range: JSON.stringify({ since: f(Date.now() - 14 * day), until: f(Date.now() - 8 * day) }) }),
+  ]);
+  const P = new Map(prev.map(r => [r.ad_id, r]));
+  const stmts = [];
+  const seen = new Set();
+  for (const r of cur) {
+    const c = owner.get(String(r.campaign_id)); if (!c) continue;
+    const imp = Number(r.impressions || 0), clk = Number(r.inline_link_clicks || 0), p = P.get(r.ad_id);
+    const pImp = p ? Number(p.impressions || 0) : 0, pClk = p ? Number(p.inline_link_clicks || 0) : 0;
+    seen.add(c.id + ':' + r.ad_id);
+    stmts.push(env.DB.prepare(`INSERT INTO ads (client_id, ad_id, name, campaign_id, spend, impressions, clicks, leads, frequency, ctr, ctr_prev, impressions_prev, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(client_id, ad_id) DO UPDATE SET name = excluded.name, spend = excluded.spend, impressions = excluded.impressions, clicks = excluded.clicks, leads = excluded.leads,
+      frequency = excluded.frequency, ctr = excluded.ctr, ctr_prev = excluded.ctr_prev, impressions_prev = excluded.impressions_prev, updated_at = excluded.updated_at`)
+      .bind(c.id, String(r.ad_id), String(r.ad_name || '').slice(0, 200), String(r.campaign_id), Math.round(Number(r.spend || 0) * 100), imp, clk, leadsOf(r.actions),
+        r.frequency != null ? Number(r.frequency) : null, imp ? clk / imp : null, pImp ? pClk / pImp : null, pImp, now()));
+  }
+  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  // Ads that stopped delivering this week: zero them so they drop off the live list.
+  await env.DB.prepare('UPDATE ads SET impressions = 0, clicks = 0, spend = 0, leads = 0 WHERE updated_at < ?').bind(now() - 3 * 3600000).run();
+  return stmts.length;
+}
 
 export async function listCampaigns(env) {
   const cfg = await config(env);
@@ -42,7 +84,7 @@ export async function syncMeta(env, { weeks = 8 } = {}) {
   const rows = [];
   try {
     let d = await mget(env, cfg, `${act(cfg.account)}/insights`, {
-      level: 'campaign', fields: 'campaign_id,spend', time_increment: '1', limit: '500',
+      level: 'campaign', fields: 'campaign_id,spend,impressions,inline_link_clicks,actions', time_increment: '1', limit: '500',
       time_range: JSON.stringify({ since, until }),
       filtering: JSON.stringify([{ field: 'campaign.id', operator: 'IN', value: [...owner.keys()] }]),
     });
@@ -52,20 +94,23 @@ export async function syncMeta(env, { weeks = 8 } = {}) {
     await env.DB.batch(clients.map(c => env.DB.prepare('UPDATE clients SET meta_error = ?, meta_synced_at = ? WHERE id = ?').bind(String(e.message).slice(0, 300), now(), c.id)));
     throw e;
   }
-  // client -> week -> cents
+  // client -> week -> totals
   const spend = new Map(clients.map(c => [c.id, new Map()]));
   for (const r of rows) {
     const c = owner.get(String(r.campaign_id)); if (!c) continue;
     const w = mondayOf(Date.parse(r.date_start + 'T12:00:00Z'));
-    const m = spend.get(c.id); m.set(w, (m.get(w) || 0) + Math.round(Number(r.spend || 0) * 100));
+    const m = spend.get(c.id), cur = m.get(w) || { cents: 0, imp: 0, clk: 0, leads: 0 };
+    cur.cents += Math.round(Number(r.spend || 0) * 100); cur.imp += Number(r.impressions || 0); cur.clk += Number(r.inline_link_clicks || 0); cur.leads += leadsOf(r.actions);
+    m.set(w, cur);
   }
   const stmts = [];
   for (const c of clients) {
     const startWeek = c.start_date ? mondayOf(Date.parse(c.start_date)) : '0000';
     for (let i = 0; i < weeks; i++) {
-      const w = mondayOf(Date.now() - i * 7 * 86400000), cents = spend.get(c.id).get(w) || 0;
-      stmts.push(env.DB.prepare(`INSERT INTO metrics (client_id, week, ad_spend, updated_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(client_id, week) DO UPDATE SET ad_spend = excluded.ad_spend, updated_at = excluded.updated_at`).bind(c.id, w, cents, now()));
+      const w = mondayOf(Date.now() - i * 7 * 86400000), wk = spend.get(c.id).get(w) || { cents: 0, imp: 0, clk: 0, leads: 0 }, cents = wk.cents;
+      stmts.push(env.DB.prepare(`INSERT INTO metrics (client_id, week, ad_spend, impressions, clicks, meta_leads, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(client_id, week) DO UPDATE SET ad_spend = excluded.ad_spend, impressions = excluded.impressions, clicks = excluded.clicks, meta_leads = excluded.meta_leads, updated_at = excluded.updated_at`)
+        .bind(c.id, w, cents, wk.imp, wk.clk, wk.leads, now()));
       if (w >= startWeek && cents > 0)
         stmts.push(env.DB.prepare(`INSERT INTO ledger (client_id, at, kind, amount, note, ref, source) VALUES (?, ?, 'ad_spend', ?, ?, ?, 'meta')
           ON CONFLICT(client_id, ref) DO UPDATE SET amount = excluded.amount`).bind(c.id, Date.parse(w + 'T12:00:00Z'), cents, `Meta spend, week of ${w}`, 'meta:' + w));
@@ -73,8 +118,11 @@ export async function syncMeta(env, { weeks = 8 } = {}) {
     stmts.push(env.DB.prepare('UPDATE clients SET meta_synced_at = ?, meta_error = NULL WHERE id = ?').bind(now(), c.id));
   }
   for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  // Ad level: last 7 days vs the 7 before, for creative fatigue and the attention stage.
+  let ads = 0;
+  try { ads = await syncAds(env, cfg, owner); } catch (e) { console.error('Meta ad-level sync', e.message); }
   await setSetting(env, 'meta', { ...(await getSetting(env, 'meta')), syncedAt: now(), error: null });
-  return { clients: clients.length, rows: rows.length };
+  return { clients: clients.length, rows: rows.length, ads };
 }
 
 export async function metaTick(env) {

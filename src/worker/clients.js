@@ -1,5 +1,6 @@
 // Client Hub: client records, onboarding checklist, Shown-Only Billing ledger, weekly performance, GHL sync.
 import { HttpError, json, readJson, now, uid, token, logActivity, seal, unseal, getSetting, setSetting } from './util.js';
+import { syncLeads } from './funnel.js';
 
 export const TASKS = [
   { group: 'Paperwork & money', items: [
@@ -63,7 +64,7 @@ async function getClient(env, id) {
 }
 
 // ---------- GHL ----------
-async function ghl(token, path, init = {}) {
+export async function ghl(token, path, init = {}) {
   const res = await fetch(GHL + path, { ...init, headers: { authorization: 'Bearer ' + token, version: '2021-07-28', accept: 'application/json', 'content-type': 'application/json', ...(init.headers || {}) } });
   const text = await res.text();
   let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
@@ -96,9 +97,11 @@ export async function syncGhl(env, c, { weeks = 8 } = {}) {
       if (status === 'cancelled' || status === 'invalid') bump(w, 'cancelled');
       else { bump(w, 'booked'); if (status === 'showed') bump(w, 'shown'); if (status === 'noshow') bump(w, 'no_shows'); }
     }
-    stmts.push(env.DB.prepare(`INSERT INTO appts (client_id, id, start_at, status, contact, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(client_id, id) DO UPDATE SET start_at = excluded.start_at, status = excluded.status, updated_at = excluded.updated_at`)
-      .bind(c.id, String(e.id), at, status, e.title || null, now()));
+    const added = e.dateAdded ? Date.parse(e.dateAdded) : null;
+    stmts.push(env.DB.prepare(`INSERT INTO appts (client_id, id, start_at, status, contact, contact_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(client_id, id) DO UPDATE SET start_at = excluded.start_at, status = excluded.status, contact_id = COALESCE(excluded.contact_id, appts.contact_id),
+      created_at = COALESCE(appts.created_at, excluded.created_at), updated_at = excluded.updated_at`)
+      .bind(c.id, String(e.id), at, status, e.title || null, e.contactId || null, Number.isFinite(added) ? added : null, now()));
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
 
@@ -118,8 +121,11 @@ export async function syncGhl(env, c, { weeks = 8 } = {}) {
   if (ms.length) await env.DB.batch(ms);
 
   if (c.ghl_autobill) await autobill(env, c);
-  await env.DB.prepare('UPDATE clients SET ghl_synced_at = ?, ghl_error = NULL WHERE id = ?').bind(now(), c.id).run();
-  return { events: events.length, weeks: weeksMap.size };
+  // Lead timeline (contacts, first reply, opportunities). Optional: missing scopes only produce a warning.
+  let leads = null, warn = null;
+  try { leads = await syncLeads(env, c, token); } catch (e) { warn = String(e.message).slice(0, 300); }
+  await env.DB.prepare('UPDATE clients SET ghl_synced_at = ?, ghl_error = NULL, ghl_warn = ? WHERE id = ?').bind(now(), warn, c.id).run();
+  return { events: events.length, weeks: weeksMap.size, leads, warn };
 }
 
 // Shown-Only Billing: charged once the appointment time passes, credited if it's marked no-show or cancelled. Only for appointments
@@ -176,10 +182,14 @@ export async function handleClients(request, env, path, user) {
         SUM(CASE WHEN kind='fee' THEN amount WHEN kind IN ('credit','payment') THEN -amount WHEN kind='adjust' THEN amount ELSE 0 END) AS owed FROM ledger GROUP BY client_id`).all(),
     ]);
     const by = (list, k = 'client_id') => new Map(list.results.map(r => [r[k], r]));
+    const { diagnose } = await import('./funnel.js');
+    const C = new Map(await Promise.all(results.filter(c => ['onboarding', 'active'].includes(c.status)).map(async c => {
+      try { const d = await diagnose(env, c); return [c.id, { key: d.constraint.key, title: d.constraint.title, gate: d.gate }]; } catch { return [c.id, null]; }
+    })));
     const T = by(tasks), W = by(wk), M = by(mo), Lg = by(ledger);
     return json({
       clients: results.map(c => ({ ...shape(c, admin), tasksDone: T.get(c.id)?.n || 0, tasksTotal: TASK_KEYS.length,
-        week: W.get(c.id) || null, month: M.get(c.id) || null, ...(admin ? { owed: Lg.get(c.id)?.owed || 0, floatLeft: Lg.get(c.id)?.float_left || 0 } : {}) })),
+        week: W.get(c.id) || null, month: M.get(c.id) || null, constraint: C.get(c.id) || null, ...(admin ? { owed: Lg.get(c.id)?.owed || 0, floatLeft: Lg.get(c.id)?.float_left || 0 } : {}) })),
       tasks: TASKS,
     });
   }

@@ -53,6 +53,12 @@ const SCHEMA = [
      PRIMARY KEY (client_id, id))`,
   `CREATE TABLE IF NOT EXISTS zips (zip TEXT PRIMARY KEY, lat REAL, lng REAL, income INTEGER, home_value INTEGER, owner_pct REAL, pop INTEGER, households INTEGER)`,
   `CREATE INDEX IF NOT EXISTS zips_lat ON zips(lat)`,
+  `CREATE TABLE IF NOT EXISTS leads (client_id TEXT NOT NULL, contact_id TEXT NOT NULL, name TEXT, source TEXT, ad TEXT, created_at INTEGER,
+     touched_at INTEGER, touch_type TEXT, touch_auto INTEGER, call_at INTEGER, replied INTEGER, checks INTEGER NOT NULL DEFAULT 0,
+     booked_at INTEGER, appt_at INTEGER, appt_status TEXT, opp_status TEXT, value INTEGER, won_at INTEGER, updated_at INTEGER, PRIMARY KEY (client_id, contact_id))`,
+  `CREATE INDEX IF NOT EXISTS leads_created ON leads(client_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS ads (client_id TEXT NOT NULL, ad_id TEXT NOT NULL, name TEXT, campaign_id TEXT, spend INTEGER, impressions INTEGER, clicks INTEGER,
+     leads INTEGER, frequency REAL, ctr REAL, ctr_prev REAL, impressions_prev INTEGER, updated_at INTEGER, PRIMARY KEY (client_id, ad_id))`,
   `CREATE TABLE IF NOT EXISTS blobs (key TEXT NOT NULL, part INTEGER NOT NULL, html TEXT, PRIMARY KEY (key, part))`,
 ];
 
@@ -92,8 +98,14 @@ export function ensureSchema(env) {
     }
     // v4: Client Hub extras (Meta spend, report links).
     const ccols = (await env.DB.prepare('PRAGMA table_info(clients)').all()).results.map(c => c.name);
-    for (const [col, type] of [['meta_campaigns', 'TEXT'], ['meta_synced_at', 'INTEGER'], ['meta_error', 'TEXT'], ['report_token', 'TEXT'], ['report_billing', 'INTEGER NOT NULL DEFAULT 0']])
+    for (const [col, type] of [['meta_campaigns', 'TEXT'], ['meta_synced_at', 'INTEGER'], ['meta_error', 'TEXT'], ['report_token', 'TEXT'], ['report_billing', 'INTEGER NOT NULL DEFAULT 0'],
+      ['ghl_warn', 'TEXT'], ['avg_job_value', 'INTEGER'], ['booked_out_weeks', 'INTEGER'], ['targets', 'TEXT']])
       if (!ccols.includes(col)) await env.DB.prepare(`ALTER TABLE clients ADD COLUMN ${col} ${type}`).run();
+    // v5: funnel data (Phase 1 constraint engine).
+    const acols = (await env.DB.prepare('PRAGMA table_info(appts)').all()).results.map(c => c.name);
+    for (const [col, type] of [['contact_id', 'TEXT'], ['created_at', 'INTEGER']]) if (!acols.includes(col)) await env.DB.prepare(`ALTER TABLE appts ADD COLUMN ${col} ${type}`).run();
+    const mcols = (await env.DB.prepare('PRAGMA table_info(metrics)').all()).results.map(c => c.name);
+    for (const col of ['impressions', 'clicks', 'meta_leads']) if (!mcols.includes(col)) await env.DB.prepare(`ALTER TABLE metrics ADD COLUMN ${col} INTEGER`).run();
     await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS clients_report ON clients(report_token)').run();
     // v3: Client Hub is live.
     await env.DB.prepare("UPDATE tiles SET url = '/clients', status = NULL, icon = 'users', color = 'mint', subtitle = 'Clients, billing, performance and ZIP areas', roles = '[\"admin\",\"editor\"]' WHERE id = 'clients' AND status = 'soon'").run();

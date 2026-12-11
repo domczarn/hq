@@ -10,6 +10,7 @@ import { getSetting, setSetting } from './util.js';
 import { syncTick } from './sync.js';
 import { handleClients, handleAlerts, handleReport, ghlTick } from './clients.js';
 import { handleMeta, metaTick } from './meta.js';
+import { handleFunnel } from './funnel.js';
 import { handleZips } from './zips.js';
 
 const SECURITY = {
@@ -41,6 +42,7 @@ async function api(request, env, ctx, path) {
   return (await handleUsers(request, env, path, user))
     || (await handleOrganise(request, env, path, user))
     || (await handleSearch(request, env, path, user))
+    || (await handleFunnel(request, env, path, user))
     || (await handleClients(request, env, path, user))
     || (await handleAlerts(request, env, path, user))
     || (await handleMeta(request, env, path, user))
