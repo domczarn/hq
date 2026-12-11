@@ -48,6 +48,10 @@ export async function loadLibrary(force = false) {
   store.set({ library: lib });
   return lib;
 }
+export async function loadAlerts() {
+  if (!['admin', 'editor'].includes(store.state.user?.role)) return;
+  try { store.set({ alerts: (await api('/api/alerts')).alerts }); } catch {}
+}
 export async function loadDrive() {
   try { store.set({ drive: await api('/api/drive/status') }); } catch {}
 }

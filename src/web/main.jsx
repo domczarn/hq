@@ -1,6 +1,6 @@
 import { render } from 'preact';
 import { useEffect } from 'preact/hooks';
-import { useStore, useRoute, navigate, Toasts, loadDrive, Logo } from './core.jsx';
+import { useStore, useRoute, navigate, Toasts, loadDrive, loadAlerts, Logo } from './core.jsx';
 import { boot, Login, Setup, Join, FaceIdOffer } from './screens/auth.jsx';
 import { Shell } from './screens/shell.jsx';
 import { Home } from './screens/home.jsx';
@@ -9,7 +9,7 @@ import { Doc } from './screens/doc.jsx';
 import { Editor, History } from './screens/editor.jsx';
 import { Ask } from './screens/ask.jsx';
 import { Settings, Activity } from './screens/settings.jsx';
-import { Clients, ClientPage, ZipPage } from './screens/clients.jsx';
+import { Clients, ClientPage, ZipPage, Report } from './screens/clients.jsx';
 import './styles.css';
 
 function Page({ path }) {
@@ -33,8 +33,9 @@ function App() {
   const { user, booted, setup } = useStore(s => ({ user: s.user, booted: s.booted, setup: s.setup }));
   const r = useRoute();
   useEffect(() => { boot().catch(() => setTimeout(() => location.reload(), 4000)); }, []);
+  const isReport = r.path.startsWith('/r/');
   useEffect(() => {
-    if (!booted) return;
+    if (!booted || isReport) return;
     const open = ['/login', '/setup', '/join'];
     if (!user && setup && r.path !== '/setup') navigate('/setup', { replace: true, transition: false });
     else if (!user && !setup && !open.includes(r.path)) navigate('/login' + (r.path !== '/' ? '?next=' + encodeURIComponent(r.path + location.hash) : ''), { replace: true, transition: false });
@@ -42,11 +43,12 @@ function App() {
   }, [booted, user, setup, r.path]);
   useEffect(() => {
     if (!user) return;
-    loadDrive();
-    const t = setInterval(() => !document.hidden && loadDrive(), 30000);
+    loadDrive(); loadAlerts();
+    const t = setInterval(() => { if (!document.hidden) { loadDrive(); loadAlerts(); } }, 30000);
     return () => clearInterval(t);
   }, [user?.id]);
 
+  if (isReport) return <><Report token={r.path.slice(3)} /><Toasts /></>;
   if (!booted) return <div style="min-height:100dvh;display:grid;place-items:center"><div class="fade"><Logo /></div></div>;
   if (r.path === '/join') return <><Join /><Toasts /></>;
   if (!user) return <>{setup ? <Setup /> : <Login />}<Toasts /></>;

@@ -1,5 +1,5 @@
 // Client Hub: client records, onboarding checklist, Shown-Only Billing ledger, weekly performance, GHL sync.
-import { HttpError, json, readJson, now, uid, logActivity, seal, unseal } from './util.js';
+import { HttpError, json, readJson, now, uid, token, logActivity, seal, unseal, getSetting, setSetting } from './util.js';
 
 export const TASKS = [
   { group: 'Paperwork & money', items: [
@@ -43,7 +43,7 @@ export function mondayOf(ms) {
 function shape(c, admin) {
   const out = { ...c, zips: c.zips ? JSON.parse(c.zips) : [], area_center: c.area_center ? JSON.parse(c.area_center) : null, ghl_connected: !!c.ghl_token };
   delete out.ghl_token;
-  if (!admin) { delete out.float_monthly; }
+  if (!admin) { delete out.float_monthly; delete out.report_token; }
   return out;
 }
 
@@ -157,7 +157,7 @@ export async function ghlTick(env) {
 }
 
 // ---------- API ----------
-const FIELDS = ['name', 'owner', 'email', 'phone', 'website', 'address', 'city', 'state', 'zip', 'status', 'plan', 'start_date', 'radius_miles', 'notes', 'ghl_location_id', 'ghl_calendar_id'];
+const FIELDS = ['name', 'owner', 'email', 'phone', 'website', 'address', 'city', 'state', 'zip', 'status', 'plan', 'start_date', 'radius_miles', 'notes', 'ghl_location_id', 'ghl_calendar_id', 'meta_campaigns'];
 
 export async function handleClients(request, env, path, user) {
   if (!path.startsWith('/api/clients')) return null;
@@ -212,7 +212,7 @@ export async function handleClients(request, env, path, user) {
     const b = await readJson(request);
     const sets = [], vals = [];
     for (const f of FIELDS) if (f in b) {
-      let v = b[f] == null ? null : String(b[f]).trim().slice(0, f === 'notes' ? 5000 : 300);
+      let v = b[f] == null ? null : String(b[f]).trim().slice(0, f === 'notes' ? 5000 : f === 'meta_campaigns' ? 2000 : 300);
       if (f === 'status' && !STATUSES.includes(v)) continue;
       if (f === 'plan' && !['intro', 'standard'].includes(v)) continue;
       if (f === 'radius_miles') v = Math.max(1, Math.min(100, Number(v) || 30));
@@ -275,6 +275,14 @@ export async function handleClients(request, env, path, user) {
       .bind(c.id, week, n(b.leads, 'leads'), n(b.booked, 'booked'), n(b.shown, 'shown'), n(b.no_shows, 'no_shows'), n(b.cancelled, 'cancelled'), cents(b.ad_spend, 'ad_spend'), n(b.jobs_won, 'jobs_won'), cents(b.revenue, 'revenue'), now()).run();
     return json({ ok: true });
   }
+  if (sub === '/report' && method === 'POST') {
+    if (!admin) throw new HttpError(403, 'Admins only.');
+    const b = await readJson(request);
+    if (b.off) await env.DB.prepare('UPDATE clients SET report_token = NULL WHERE id = ?').bind(c.id).run();
+    else if (b.rotate || !c.report_token) await env.DB.prepare('UPDATE clients SET report_token = ? WHERE id = ?').bind(token(24), c.id).run();
+    if ('billing' in b) await env.DB.prepare('UPDATE clients SET report_billing = ? WHERE id = ?').bind(b.billing ? 1 : 0, c.id).run();
+    return json({ ok: true });
+  }
   if (sub === '/ghl/sync' && method === 'POST') {
     try { const r = await syncGhl(env, c); return json({ ok: true, ...r }); }
     catch (e) {
@@ -283,4 +291,80 @@ export async function handleClients(request, env, path, user) {
     }
   }
   return null;
+}
+
+// ---------- Alerts ----------
+// Worked out live from the data, so they clear themselves once the problem is fixed. Snoozes last 3 days.
+export async function computeAlerts(env, user) {
+  const admin = user.role === 'admin';
+  const { results: clients } = await env.DB.prepare("SELECT * FROM clients WHERE status IN ('onboarding','active','paused')").all();
+  if (!clients.length) return [];
+  const [ledger, recent, wk4, floats] = await Promise.all([
+    env.DB.prepare(`SELECT client_id, SUM(CASE WHEN kind='float_paid' THEN amount WHEN kind='ad_spend' THEN -amount ELSE 0 END) AS float_left,
+      SUM(CASE WHEN kind='fee' THEN amount WHEN kind IN ('credit','payment') THEN -amount WHEN kind='adjust' THEN amount ELSE 0 END) AS owed,
+      MIN(CASE WHEN kind IN ('fee') AND amount > 0 THEN at END) AS first_fee FROM ledger GROUP BY client_id`).all(),
+    env.DB.prepare("SELECT client_id, COUNT(*) AS n FROM appts WHERE start_at > ? AND status NOT IN ('cancelled','invalid') GROUP BY client_id").bind(now() - 7 * 86400000).all(),
+    env.DB.prepare('SELECT client_id, SUM(booked) AS booked, SUM(shown) AS shown, SUM(ad_spend) AS spend FROM metrics WHERE week >= ? GROUP BY client_id').bind(mondayOf(now() - 3 * 7 * 86400000)).all(),
+    env.DB.prepare("SELECT client_id, COUNT(*) AS n FROM ledger WHERE kind = 'float_paid' GROUP BY client_id").all(),
+  ]);
+  const by = r => new Map(r.results.map(x => [x.client_id, x]));
+  const Lg = by(ledger), Rc = by(recent), W4 = by(wk4), Fl = by(floats);
+  const { results: taskRows } = await env.DB.prepare('SELECT client_id, COUNT(*) AS n FROM client_tasks GROUP BY client_id').all();
+  const T = new Map(taskRows.map(r => [r.client_id, r.n]));
+  const snoozed = await getSetting(env, 'alerts_snoozed', {});
+  const out = [];
+  const add = (c, key, level, title, detail, tab) => { const k = `${c.id}:${key}`; if ((snoozed[k] || 0) > now()) return; out.push({ key: k, level, client: { id: c.id, name: c.name }, title, detail, href: `/clients/${c.id}${tab ? '/' + tab : ''}` }); };
+  const money = cents => '$' + Math.round(cents / 100).toLocaleString('en-US');
+  for (const c of clients) {
+    const lg = Lg.get(c.id) || {}, w4 = W4.get(c.id) || {};
+    if (c.ghl_error) add(c, 'ghl', 'bad', 'GHL sync is failing', c.ghl_error, 'details');
+    else if (c.ghl_token && c.ghl_synced_at && now() - c.ghl_synced_at > 3 * 3600000) add(c, 'ghlstale', 'warn', 'GHL hasn\'t synced for 3 hours', 'Open the client and press Sync now.', 'details');
+    if (c.meta_error) add(c, 'meta', 'bad', 'Meta spend sync is failing', c.meta_error, 'details');
+    if (admin && Fl.get(c.id)) {
+      const left = lg.float_left || 0, daily = (w4.spend || 0) / 28;
+      if (left <= 0) add(c, 'float0', 'bad', 'Ad float used up', `${money(-left)} over. Collect the next float before ads stop.`, 'billing');
+      else if ((daily > 0 && left < daily * 7) || (c.float_monthly && left < c.float_monthly * 0.25))
+        add(c, 'floatlow', 'warn', 'Ad float running low', `${money(left)} left${daily > 0 ? `, about ${Math.max(1, Math.floor(left / daily))} days at the current spend` : ''}.`, 'billing');
+    }
+    if (admin && (lg.owed || 0) >= 50000) add(c, 'owed', 'warn', `${money(lg.owed)} in fees owed`, 'Charge or chase the outstanding appointment fees.', 'billing');
+    if (c.status === 'active' && c.ghl_token && !Rc.get(c.id)) add(c, 'quiet', 'warn', 'No appointments in 7 days', 'Check the ads, the calendar and the speed-to-lead workflow.', 'performance');
+    if ((w4.booked || 0) >= 5 && (w4.shown || 0) / w4.booked < 0.5) add(c, 'showrate', 'warn', `Show rate ${Math.round(w4.shown / w4.booked * 100)}% over 4 weeks`, 'Check The Show-Up Sequence is firing.', 'performance');
+    if (c.status === 'onboarding' && c.start_date && now() - Date.parse(c.start_date) > 14 * 86400000)
+      add(c, 'stalled', 'warn', 'Onboarding past 14 days', `${T.get(c.id) || 0} of ${TASK_KEYS.length} steps done.`, 'onboarding');
+  }
+  return out.sort((a, b) => (a.level === 'bad' ? 0 : 1) - (b.level === 'bad' ? 0 : 1));
+}
+
+export async function handleAlerts(request, env, path, user) {
+  if (!path.startsWith('/api/alerts')) return null;
+  if (!canHub(user)) return json({ alerts: [] });
+  if (request.method === 'GET') return json({ alerts: await computeAlerts(env, user) });
+  if (request.method === 'POST' && path === '/api/alerts/snooze') {
+    const { key, days = 3 } = await readJson(request);
+    const s = await getSetting(env, 'alerts_snoozed', {});
+    for (const k of Object.keys(s)) if (s[k] < now()) delete s[k];
+    s[String(key).slice(0, 120)] = now() + Math.min(30, Math.max(1, Number(days) || 3)) * 86400000;
+    await setSetting(env, 'alerts_snoozed', s);
+    return json({ ok: true });
+  }
+  return null;
+}
+
+// ---------- Client report (public, read-only) ----------
+export async function handleReport(request, env, path) {
+  const m = path.match(/^\/api\/report\/([\w-]{20,})$/);
+  if (!m || request.method !== 'GET') return null;
+  const c = await env.DB.prepare('SELECT * FROM clients WHERE report_token = ?').bind(m[1]).first();
+  if (!c) throw new HttpError(404, 'This report link has been turned off.');
+  const [metrics, up, bal, month] = await Promise.all([
+    env.DB.prepare('SELECT week, leads, booked, shown, no_shows, ad_spend, jobs_won, revenue FROM metrics WHERE client_id = ? ORDER BY week DESC LIMIT 12').bind(c.id).all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM appts WHERE client_id = ? AND start_at > ? AND status NOT IN ('cancelled','invalid','noshow')").bind(c.id, now()).first(),
+    c.report_billing ? balances(env, c.id) : null,
+    c.report_billing ? env.DB.prepare("SELECT kind, SUM(amount) AS amount, COUNT(*) AS n FROM ledger WHERE client_id = ? AND at >= ? GROUP BY kind").bind(c.id, Date.parse(new Date().toISOString().slice(0, 7) + '-01')).all() : null,
+  ]);
+  return json({
+    client: { name: c.name, owner: c.owner, city: c.city, state: c.state, start_date: c.start_date, zips: c.zips ? JSON.parse(c.zips).length : 0, radius: c.radius_miles },
+    metrics: metrics.results, upcoming: up.n, updatedAt: Math.max(c.ghl_synced_at || 0, c.meta_synced_at || 0) || null,
+    billing: c.report_billing ? { owed: bal.owed, floatLeft: bal.floatLeft, month: Object.fromEntries(month.results.map(r => [r.kind, { amount: r.amount, n: r.n }])) } : null,
+  }, 200, { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
 }

@@ -8,7 +8,8 @@ import { handleSops } from './sops.js';
 import { handleOrganise, organiseStep } from './organise.js';
 import { getSetting, setSetting } from './util.js';
 import { syncTick } from './sync.js';
-import { handleClients, ghlTick } from './clients.js';
+import { handleClients, handleAlerts, handleReport, ghlTick } from './clients.js';
+import { handleMeta, metaTick } from './meta.js';
 import { handleZips } from './zips.js';
 
 const SECURITY = {
@@ -34,13 +35,15 @@ async function api(request, env, ctx, path) {
   const user = await currentUser(request, env);
   // Changes need a custom header, which a cross-site form or image tag cannot send.
   if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('x-hq') !== '1') throw new HttpError(403, 'Blocked.');
-  const pre = (await handleGoogleAuth(request, env, path, user)) || (await handleAuth(request, env, path, user));
+  const pre = (await handleReport(request, env, path)) || (await handleGoogleAuth(request, env, path, user)) || (await handleAuth(request, env, path, user));
   if (pre) return pre;
   if (!user) throw new HttpError(401, 'Sign in first.');
   return (await handleUsers(request, env, path, user))
     || (await handleOrganise(request, env, path, user))
     || (await handleSearch(request, env, path, user))
     || (await handleClients(request, env, path, user))
+    || (await handleAlerts(request, env, path, user))
+    || (await handleMeta(request, env, path, user))
     || (await handleZips(request, env, path, user))
     || (await handleSops(request, env, path, user, ctx))
     || json({ error: 'Not found' }, 404);
@@ -74,6 +77,8 @@ export default {
       catch (e) { console.error('sync failed', e.stack || e); }
       try { await ghlTick(env); }
       catch (e) { console.error('GHL sync failed', e.stack || e); }
+      try { await metaTick(env); }
+      catch (e) { console.error('Meta sync failed', e.stack || e); }
     })());
   },
 };

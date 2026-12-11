@@ -90,6 +90,11 @@ export function ensureSchema(env) {
       await env.DB.prepare('ALTER TABLE tiles ADD COLUMN app TEXT').run();
       await env.DB.batch(Object.entries(DEFAULT_APPS).map(([id, app]) => env.DB.prepare('UPDATE tiles SET app = ? WHERE id = ? AND app IS NULL').bind(app, id)));
     }
+    // v4: Client Hub extras (Meta spend, report links).
+    const ccols = (await env.DB.prepare('PRAGMA table_info(clients)').all()).results.map(c => c.name);
+    for (const [col, type] of [['meta_campaigns', 'TEXT'], ['meta_synced_at', 'INTEGER'], ['meta_error', 'TEXT'], ['report_token', 'TEXT'], ['report_billing', 'INTEGER NOT NULL DEFAULT 0']])
+      if (!ccols.includes(col)) await env.DB.prepare(`ALTER TABLE clients ADD COLUMN ${col} ${type}`).run();
+    await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS clients_report ON clients(report_token)').run();
     // v3: Client Hub is live.
     await env.DB.prepare("UPDATE tiles SET url = '/clients', status = NULL, icon = 'users', color = 'mint', subtitle = 'Clients, billing, performance and ZIP areas', roles = '[\"admin\",\"editor\"]' WHERE id = 'clients' AND status = 'soon'").run();
   })().catch(err => { ready = null; throw err; });

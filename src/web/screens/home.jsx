@@ -1,6 +1,7 @@
 import { api, store, useStore, useAsync, Link, Stars, glow, ago, navigate, dueLabel, isIOS, openApp } from '../core.jsx';
 import { Icon, mimeIcon, mimeClass } from '../icons.jsx';
 import { SyncPill } from './shell.jsx';
+import { AlertList } from './clients.jsx';
 
 const greet = () => { const h = new Date().getHours(); return h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
 const PROMPTS = ['How do I onboard a new deck builder?', 'A2P registration steps', 'What do we charge per shown appointment?', 'Discovery call script'];
@@ -58,6 +59,7 @@ export function Home() {
         <div class="prompts rise" style="--i:3">{PROMPTS.map(p => <button key={p} onClick={() => open(p)}>{p}</button>)}</div>
       </section>
 
+      <AlertList compact />
       <div class="section-title"><h2><Icon name="grid" />Launch</h2>{user?.role === 'admin' && <Link href="/settings/launcher">Edit</Link>}</div>
       <div class="tiles">
         {tiles.loading && [0, 1, 2, 3].map(i => <div key={i} class="skeleton" style="height:148px;border-radius:20px" />)}

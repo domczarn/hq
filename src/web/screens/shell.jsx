@@ -25,6 +25,7 @@ export function Shell({ children }) {
   const r = useRoute();
   const user = useStore(s => s.user);
   const hub = ['admin', 'editor'].includes(user?.role);
+  const alertCount = useStore(s => (s.alerts || []).length);
   const nav = NAV.filter(n => !n.hub || hub), tabs = nav.filter(n => !(n.noTab === 'hub' && hub));
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => { const f = () => setScrolled(scrollY > 4); addEventListener('scroll', f, { passive: true }); return () => removeEventListener('scroll', f); }, []);
@@ -35,7 +36,7 @@ export function Shell({ children }) {
       <aside class="side">
         <Link href="/" class="brandmark" style="text-decoration:none"><Logo sm /><div><small>Booked &amp; Paid</small><strong>Headquarters</strong></div></Link>
         <nav class="nav">
-          {nav.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.label}</Link>)}
+          {nav.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.label}{n.hub && alertCount > 0 && <span class="nbadge">{alertCount}</span>}</Link>)}
         </nav>
         <div class="side-foot">
           <Link href="/settings/profile" class="me"><span class="avatar">{initials(user?.name || user?.email)}</span><div><b>{user?.name || user?.email}</b><small>{user?.role}</small></div></Link>
@@ -50,7 +51,7 @@ export function Shell({ children }) {
         <main class="content">{children}</main>
       </div>
       <nav class="tabbar" aria-label="Main">
-        {tabs.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.short || n.label}</Link>)}
+        {tabs.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.short || n.label}{n.hub && alertCount > 0 && <span class="tdot" />}</Link>)}
       </nav>
       <Palette />
     </div>

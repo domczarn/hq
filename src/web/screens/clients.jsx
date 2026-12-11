@@ -1,6 +1,6 @@
 // Client Hub: clients, onboarding, Shown-Only Billing, performance and the ZIP Radius Finder.
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, useStore, useAsync, Link, navigate, ago, fmtDate, Sheet, ErrorBox, toast } from '../core.jsx';
+import { api, store, useStore, useAsync, Link, navigate, ago, fmtDate, Sheet, ErrorBox, toast, loadAlerts, Logo } from '../core.jsx';
 import { Icon } from '../icons.jsx';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -18,7 +18,8 @@ export function Clients() {
   const user = useStore(s => s.user);
   const admin = user.role === 'admin';
   const q = useAsync(() => api('/api/clients'), []);
-  const [adding, setAdding] = useState(false), [filter, setFilter] = useState('live');
+  const [adding, setAdding] = useState(false), [filter, setFilter] = useState('live'), [meta, setMeta] = useState(false);
+  useEffect(() => { loadAlerts(); }, []);
   const list = q.data?.clients || [];
   const shown = list.filter(c => filter === 'all' ? true : filter === 'live' ? ['onboarding', 'active'].includes(c.status) : c.status === filter);
   const live = list.filter(c => ['onboarding', 'active'].includes(c.status));
@@ -27,7 +28,7 @@ export function Clients() {
     <div class="page-enter">
       <div class="ph">
         <div><h1>Client Hub</h1><p>Every client, their setup, billing and results in one place.</p></div>
-        <div class="actions"><Link href="/zips" class="btn"><Icon name="target" />ZIP Finder</Link><button class="btn primary" onClick={() => setAdding(true)}><Icon name="plus" />New client</button></div>
+        <div class="actions">{admin && <button class="btn" onClick={() => setMeta(true)}><Icon name="pulse" />Meta ads</button>}<Link href="/zips" class="btn"><Icon name="target" />ZIP Finder</Link><button class="btn primary" onClick={() => setAdding(true)}><Icon name="plus" />New client</button></div>
       </div>
       <div class="stats rise">
         <div><b>{list.filter(c => c.status === 'active').length}<span class="of"> / 8</span></b><small>Active clients (goal 8)</small></div>
@@ -35,6 +36,7 @@ export function Clients() {
         <div><b>{monthShown}</b><small>Shown this month · {pct(monthShown, monthBooked)} show rate</small></div>
         {admin ? <div><b>{usd(live.reduce((n, c) => n + Math.max(0, c.owed || 0), 0))}</b><small>Fees owed to you</small></div> : <div><b>{monthBooked}</b><small>Booked this month</small></div>}
       </div>
+      <AlertList />
       <div class="segmented filt" style="max-width:520px;margin:18px 0 12px">
         {[['live', 'Live'], ['prospect', 'Prospects'], ['paused', 'Paused'], ['churned', 'Churned'], ['all', 'All']].map(([k, l]) => <button key={k} class={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>)}
       </div>
@@ -60,6 +62,156 @@ export function Clients() {
           </Link>))}</div>}
       </div>
       <NewClient open={adding} onClose={() => setAdding(false)} />
+      {meta && <MetaSheet onClose={() => { setMeta(false); q.reload(); }} />}
+    </div>
+  );
+}
+
+// ---------- Alerts ----------
+export function AlertList({ compact }) {
+  const alerts = useStore(s => s.alerts) || [];
+  const [open, setOpen] = useState(false);
+  if (!alerts.length) return null;
+  const shown = compact && !open ? alerts.slice(0, 3) : alerts;
+  const snooze = async (e, a) => {
+    e.preventDefault(); e.stopPropagation();
+    store.set({ alerts: store.state.alerts.filter(x => x.key !== a.key) });
+    try { await api('/api/alerts/snooze', { method: 'POST', body: { key: a.key, days: 3 } }); toast('Snoozed for 3 days'); } catch (x) { toast(x.message, 'bad'); loadAlerts(); }
+  };
+  return (
+    <section class={'alerts rise' + (compact ? ' compact' : '')}>
+      <div class="ahead"><Icon name="bell" /><b>Needs attention</b><span class="chip">{alerts.length}</span>{compact && alerts.length > 3 && <button class="btn ghost sm" style="margin-left:auto" onClick={() => setOpen(!open)}>{open ? 'Show less' : `Show all ${alerts.length}`}</button>}</div>
+      <div class="alist">{shown.map((a, i) => (
+        <Link key={a.key} href={a.href} class={'arow ' + a.level} style={`--i:${i}`}>
+          <span class="adot" />
+          <div class="t"><b>{a.title}</b><small><span class="cn">{a.client.name}</span> · {a.detail}</small></div>
+          <button class="btn ghost sm snz" title="Snooze for 3 days" onClick={e => snooze(e, a)}><Icon name="clock" /><span class="hide-m">Snooze</span></button>
+        </Link>))}
+      </div>
+    </section>
+  );
+}
+
+// ---------- Meta connection ----------
+function MetaSheet({ onClose }) {
+  const st = useAsync(() => api('/api/meta'), []);
+  const [account, setAccount] = useState(''), [tok, setTok] = useState(''), [err, setErr] = useState(null), [busy, setBusy] = useState(false), [syncing, setSyncing] = useState(false);
+  useEffect(() => { if (st.data?.account) setAccount(st.data.account); }, [st.data]);
+  const save = async () => { setBusy(true); setErr(null); try { await api('/api/meta', { method: 'PUT', body: { account, token: tok } }); setTok(''); toast('Meta connected'); st.reload(); } catch (e) { setErr(e); } setBusy(false); };
+  const sync = async () => { setSyncing(true); try { const r = await api('/api/meta/sync', { method: 'POST', body: {} }); toast(r.clients ? `Spend pulled for ${r.clients} client${r.clients === 1 ? '' : 's'}` : 'No clients have campaigns picked yet'); st.reload(); } catch (e) { toast(e.message, 'bad', 7000); } setSyncing(false); };
+  const d = st.data;
+  return (
+    <Sheet open onClose={onClose} title="Meta ads" sub="Pulls ad spend from the Booked & Paid ad account every hour. It fills each client's weekly spend and takes it off their ad float.">
+      {d?.connected && <p style="margin:0 0 14px">{d.error ? <span class="chip bad">Last sync failed</span> : <span class="chip ok">Connected</span>} {d.syncedAt ? `Synced ${ago(d.syncedAt)}` : 'Not synced yet'}</p>}
+      {d?.error && <div class="error-box">{d.error}</div>}
+      <ErrorBox error={err} />
+      <ol class="how">
+        <li>Meta Business Suite → <b>Settings</b> → <b>Users</b> → <b>System users</b> → <b>Add</b> → name it <b>HQ</b>, role <b>Employee</b></li>
+        <li>Click HQ → <b>Assign assets</b> → <b>Ad accounts</b> → pick the Booked &amp; Paid ad account → tick <b>View performance</b> → <b>Assign</b></li>
+        <li>Click <b>Generate token</b> → pick your app (or create one at developers.facebook.com → <b>My Apps</b> → <b>Create app</b> → <b>Other</b> → <b>Business</b>) → expiry <b>Never</b> → tick <b>ads_read</b> → <b>Generate</b> → copy it</li>
+        <li>Ad account ID: Ads Manager → the account dropdown at the top left shows the number</li>
+      </ol>
+      <label class="field"><span>Ad account ID</span><input class="input mono" value={account} onInput={e => setAccount(e.target.value)} placeholder="1234567890123456" /></label>
+      <label class="field"><span>System user access token</span><input class="input mono" type="password" autocomplete="off" value={tok} onInput={e => setTok(e.target.value)} placeholder={d?.connected ? 'Saved. Paste a new one to replace it.' : 'EAAG…'} /><small>Stored encrypted. HQ checks it works before saving.</small></label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn violet" onClick={save} disabled={busy || !account || (!d?.connected && !tok)}>{busy ? <span class="spinner" /> : d?.connected ? 'Save' : 'Connect'}</button>
+        {d?.connected && <button class="btn" onClick={sync} disabled={syncing}>{syncing ? <span class="spinner" /> : <><Icon name="refresh" />Sync now</>}</button>}
+        {d?.connected && <button class="btn ghost" onClick={async () => { if (!confirm('Disconnect Meta?')) return; await api('/api/meta', { method: 'DELETE' }); st.reload(); }}>Disconnect</button>}
+      </div>
+      <p class="fine" style="margin-top:16px">Then open each client → <b>Details &amp; GHL</b> → <b>Meta campaigns</b> and tick their campaigns.</p>
+    </Sheet>
+  );
+}
+
+function MetaCampaigns({ c, patch }) {
+  const st = useAsync(() => api('/api/meta'), []);
+  const [list, setList] = useState(null), [err, setErr] = useState(null), [sel, setSel] = useState(() => new Set((c.meta_campaigns || '').split(',').filter(Boolean))), [busy, setBusy] = useState(false), [q, setQ] = useState('');
+  useEffect(() => { if (st.data?.connected) api('/api/meta/campaigns').then(d => setList(d.campaigns), setErr); }, [st.data?.connected]);
+  const save = async () => {
+    setBusy(true);
+    if (await patch({ meta_campaigns: [...sel].join(',') })) { try { await api('/api/meta/sync', { method: 'POST', body: {} }); toast('Saved. Spend pulled from Meta.'); } catch (e) { toast(e.message, 'bad', 6000); } }
+    setBusy(false);
+  };
+  const shown = (list || []).filter(x => !q || x.name.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <section class="setcard rise" style="--i:1">
+      <h2>Meta campaigns</h2>
+      {!st.data ? <div class="empty"><span class="spinner" /></div> : !st.data.connected ? <p style="margin:0">Connect the ad account first: <Link href="/clients">Client Hub</Link> → <b>Meta ads</b>.</p> : <>
+        <p>Tick this client's campaigns. Their spend fills the weekly numbers and comes off the ad float. {c.meta_synced_at ? `Last pulled ${ago(c.meta_synced_at)}.` : ''}</p>
+        {c.meta_error && <div class="error-box">{c.meta_error}</div>}
+        <ErrorBox error={err} />
+        {list && list.length > 8 && <input class="input" style="margin-bottom:10px" placeholder="Filter campaigns" value={q} onInput={e => setQ(e.target.value)} />}
+        {!list && !err ? <div class="empty"><span class="spinner" /></div> : <div class="camps">{shown.map(x => (
+          <label key={x.id} class={'camp' + (sel.has(x.id) ? ' on' : '')}><input type="checkbox" checked={sel.has(x.id)} onChange={() => setSel(s => { const n = new Set(s); n.has(x.id) ? n.delete(x.id) : n.add(x.id); return n; })} />
+            <div class="t"><b>{x.name}</b><small>{x.id}</small></div><span class={'chip ' + (x.status === 'ACTIVE' ? 'ok' : '')}>{x.status === 'ACTIVE' ? 'Active' : x.status?.toLowerCase().replace(/_/g, ' ')}</span></label>))}
+          {list && !list.length && <div class="empty">No campaigns in this ad account.</div>}
+        </div>}
+        <button class="btn violet" style="margin-top:14px" onClick={save} disabled={busy || !list}>{busy ? <span class="spinner" /> : `Save ${sel.size} campaign${sel.size === 1 ? '' : 's'}`}</button>
+      </>}
+    </section>
+  );
+}
+
+function ReportCard({ c, id, reload }) {
+  const url = c.report_token ? `${location.origin}/r/${c.report_token}` : null;
+  const set = async body => { try { await api(`/api/clients/${id}/report`, { method: 'POST', body }); reload(); } catch (e) { toast(e.message, 'bad'); } };
+  return (
+    <section class="setcard rise" style="--i:2">
+      <h2>Client report link</h2>
+      <p>A live, read-only page with their leads, appointments, show rate and ad spend. No login needed. Send it to the client or put it in your weekly update.</p>
+      {url ? <>
+        <div style="display:flex;gap:8px"><input class="input mono" readOnly value={url} onFocus={e => e.target.select()} style="font-size:13px" />
+          <button class="btn" onClick={() => { navigator.clipboard.writeText(url); toast('Report link copied'); }}><Icon name="copy" />Copy</button></div>
+        <label class="check" style="margin:14px 0"><input type="checkbox" checked={!!c.report_billing} onChange={e => set({ billing: e.target.checked })} />Show billing (fees this month, balance owed, ad float left)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href={url} target="_blank" rel="noopener"><Icon name="ext" />Open</a><button class="btn ghost" onClick={() => confirm('Make a new link? The old one stops working.') && set({ rotate: true })}><Icon name="refresh" />New link</button><button class="btn ghost" onClick={() => set({ off: true })}>Turn off</button></div>
+      </> : <button class="btn violet" onClick={() => set({})}><Icon name="link" />Create report link</button>}
+    </section>
+  );
+}
+
+// ---------- Public client report ----------
+export function Report({ token }) {
+  const q = useAsync(() => api('/api/report/' + token), [token]);
+  const d = q.data;
+  if (q.error) return <div class="report"><div class="rhead"><Logo /></div><div class="empty" style="padding:60px 0"><h2>Report unavailable</h2><p>{q.error.message}</p></div></div>;
+  if (!d) return <div class="report"><div class="empty" style="padding:120px 0"><span class="spinner" /></div></div>;
+  const weeks = d.metrics.slice().reverse();
+  const m4 = sumWeeks(d.metrics, 4), all = sumWeeks(d.metrics, 12);
+  const max = Math.max(4, ...weeks.map(w => w.booked || 0));
+  const b = d.billing;
+  return (
+    <div class="report page-enter">
+      <div class="rhead"><Logo /><div><small>Booked &amp; Paid</small><b>Results report</b></div>{d.updatedAt && <span class="chip ok" style="margin-left:auto">Live · updated {ago(d.updatedAt)}</span>}</div>
+      <h1>{d.client.name}</h1>
+      <p class="muted">{[d.client.owner, [d.client.city, d.client.state].filter(Boolean).join(', '), d.client.start_date ? 'with us since ' + fmtDate(d.client.start_date) : null].filter(Boolean).join(' · ')}</p>
+      <h2 class="rsec">Last 4 weeks</h2>
+      <div class="stats">
+        <div><b>{m4.leads || '–'}</b><small>New leads</small></div>
+        <div><b>{m4.booked}</b><small>Appointments booked</small></div>
+        <div><b>{m4.shown}</b><small>Showed up · {pct(m4.shown, m4.booked)}</small></div>
+        <div><b>{m4.hasSpend && m4.shown ? usd(Math.round(m4.ad_spend / m4.shown)) : '–'}</b><small>Ad cost per shown appointment</small></div>
+      </div>
+      <div class="stats">
+        <div><b>{d.upcoming}</b><small>Upcoming appointments</small></div>
+        <div><b>{m4.hasSpend ? usd(m4.ad_spend) : '–'}</b><small>Ad spend</small></div>
+        <div><b>{all.jobs_won || '–'}</b><small>Jobs won (12 weeks)</small></div>
+        <div><b>{all.revenue ? usd(all.revenue) : '–'}</b><small>Job revenue (12 weeks)</small></div>
+      </div>
+      <section class="setcard">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2>Booked vs showed, by week</h2><div class="legend"><span><i class="lb" />Booked</span><span><i class="ls" />Showed</span></div></div>
+        <div class="chart" style={`grid-template-columns:repeat(${Math.max(weeks.length, 4)},minmax(0,1fr))`}>{weeks.map(w => <div key={w.week} class="col"><div class="bars"><i class="lb" style={`height:${(w.booked || 0) / max * 100}%`} /><i class="ls" style={`height:${(w.shown || 0) / max * 100}%`} /></div><small>{weekLabel(w.week)}</small></div>)}</div>
+      </section>
+      {b && <section class="setcard" style="margin-top:14px">
+        <h2>Billing this month</h2>
+        <div class="kv" style="margin-top:12px">
+          <div><span>Shown appointments billed</span><b>{Math.max(0, (b.month.fee?.n || 0) - (b.month.credit?.n || 0))} · {usd((b.month.fee?.amount || 0) - (b.month.credit?.amount || 0))}</b></div>
+          <div><span>Payments received</span><b>{usd(b.month.payment?.amount || 0)}</b></div>
+          <div><span>Balance due</span><b>{usd(Math.max(0, b.owed))}</b></div>
+          <div><span>Ad budget left</span><b>{usd(b.floatLeft)}</b></div>
+        </div>
+        <p class="fine" style="margin-top:12px">You only pay for appointments that show up. No-shows and cancellations are credited automatically.</p>
+      </section>}
+      <p class="fine" style="margin:22px 0 40px">Service area: {d.client.zips} ZIP codes within {d.client.radius} miles. Numbers come straight from your calendar and the ad account.</p>
     </div>
   );
 }
@@ -376,7 +528,9 @@ function Details({ d, admin, id, patch, reload }) {
           {admin && c.ghl_connected && <button class="btn ghost" onClick={() => patch({ ghl_token: null }).then(ok => ok && toast('Disconnected'))}>Disconnect</button>}
         </div>
       </section>
-      {admin && <section class="setcard rise" style="--i:2"><h2>Delete client</h2><p>Removes the client with their billing, performance and setup history.</p><button class="btn danger" onClick={remove}><Icon name="trash" />Delete {c.name}</button></section>}
+      {admin && <MetaCampaigns c={c} patch={patch} />}
+      {admin && <ReportCard c={c} id={id} reload={reload} />}
+      {admin && <section class="setcard rise" style="--i:3"><h2>Delete client</h2><p>Removes the client with their billing, performance and setup history.</p><button class="btn danger" onClick={remove}><Icon name="trash" />Delete {c.name}</button></section>}
     </div>
   );
 }
@@ -457,7 +611,8 @@ export function ZipFinder({ client, onSaved }) {
     if (!res || !mapEl.current) return;
     if (!map.current) {
       map.current = L.map(mapEl.current, { zoomControl: true, attributionControl: true, scrollWheelZoom: false, preferCanvas: true }).setView([res.center.lat, res.center.lng], 9);
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 18, attribution: '&copy; OpenStreetMap &copy; CARTO' }).addTo(map.current);
+      // OpenStreetMap tiles (no key needed), darkened in CSS to match HQ.
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors', className: 'hq-tiles' }).addTo(map.current);
       map.current.on('focus', () => map.current.scrollWheelZoom.enable());
       map.current.on('blur', () => map.current.scrollWheelZoom.disable());
     }
