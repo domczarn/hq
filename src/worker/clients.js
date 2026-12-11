@@ -183,8 +183,9 @@ export async function handleClients(request, env, path, user) {
     ]);
     const by = (list, k = 'client_id') => new Map(list.results.map(r => [r[k], r]));
     const { diagnose } = await import('./funnel.js');
+    const { health } = await import('./health.js');
     const C = new Map(await Promise.all(results.filter(c => ['onboarding', 'active'].includes(c.status)).map(async c => {
-      try { const d = await diagnose(env, c); return [c.id, { key: d.constraint.key, title: d.constraint.title, gate: d.gate }]; } catch { return [c.id, null]; }
+      try { const d = await diagnose(env, c); const h = await health(env, c, d); return [c.id, { key: d.constraint.key, title: d.constraint.title, gate: d.gate, health: h.score, level: h.level }]; } catch { return [c.id, null]; }
     })));
     const T = by(tasks), W = by(wk), M = by(mo), Lg = by(ledger);
     return json({
@@ -320,6 +321,10 @@ export async function computeAlerts(env, user) {
   const by = r => new Map(r.results.map(x => [x.client_id, x]));
   const Lg = by(ledger), Rc = by(recent), W4 = by(wk4), Fl = by(floats);
   const { results: taskRows } = await env.DB.prepare('SELECT client_id, COUNT(*) AS n FROM client_tasks GROUP BY client_id').all();
+  const { results: tiredRows } = await env.DB.prepare(`SELECT client_id, COUNT(*) AS n, GROUP_CONCAT(name, ', ') AS names FROM ads
+    WHERE impressions > 0 AND ctr_prev > 0 AND impressions_prev >= 1000 AND ctr <= ctr_prev * 0.8 AND frequency >= 2 GROUP BY client_id`).all();
+  const Tired = new Map(tiredRows.map(r => [r.client_id, { n: r.n, names: String(r.names || '').slice(0, 120) }]));
+  const { health } = await import('./health.js');
   const T = new Map(taskRows.map(r => [r.client_id, r.n]));
   const snoozed = await getSetting(env, 'alerts_snoozed', {});
   const out = [];
@@ -341,6 +346,14 @@ export async function computeAlerts(env, user) {
     if ((w4.booked || 0) >= 5 && (w4.shown || 0) / w4.booked < 0.5) add(c, 'showrate', 'warn', `Show rate ${Math.round(w4.shown / w4.booked * 100)}% over 4 weeks`, 'Check The Show-Up Sequence is firing.', 'performance');
     if (c.status === 'onboarding' && c.start_date && now() - Date.parse(c.start_date) > 14 * 86400000)
       add(c, 'stalled', 'warn', 'Onboarding past 14 days', `${T.get(c.id) || 0} of ${TASK_KEYS.length} steps done.`, 'onboarding');
+    const tired = Tired.get(c.id);
+    if (tired) add(c, 'tired', 'warn', `${tired.n} tired ad${tired.n === 1 ? '' : 's'}`, `${tired.names} lost 20%+ of its click rate. Replace the creative.`, 'funnel');
+    if (c.status === 'active') {
+      try {
+        const h = await health(env, c);
+        if (h.level === 'risk') add(c, 'health', 'bad', `At risk: health ${h.score}/100`, h.parts.filter(p => p.score < p.max * 0.5).map(p => p.note).join('. ') + '.', '');
+      } catch {}
+    }
   }
   return out.sort((a, b) => (a.level === 'bad' ? 0 : 1) - (b.level === 'bad' ? 0 : 1));
 }
@@ -372,7 +385,9 @@ export async function handleReport(request, env, path) {
     c.report_billing ? balances(env, c.id) : null,
     c.report_billing ? env.DB.prepare("SELECT kind, SUM(amount) AS amount, COUNT(*) AS n FROM ledger WHERE client_id = ? AND at >= ? GROUP BY kind").bind(c.id, Date.parse(new Date().toISOString().slice(0, 7) + '-01')).all() : null,
   ]);
+  const brief = c.report_brief ? await env.DB.prepare('SELECT week, client_text FROM briefs WHERE client_id = ? ORDER BY week DESC LIMIT 1').bind(c.id).first() : null;
   return json({
+    brief: brief || null,
     client: { name: c.name, owner: c.owner, city: c.city, state: c.state, start_date: c.start_date, zips: c.zips ? JSON.parse(c.zips).length : 0, radius: c.radius_miles },
     metrics: metrics.results, upcoming: up.n, updatedAt: Math.max(c.ghl_synced_at || 0, c.meta_synced_at || 0) || null,
     billing: c.report_billing ? { owed: bal.owed, floatLeft: bal.floatLeft, month: Object.fromEntries(month.results.map(r => [r.kind, { amount: r.amount, n: r.n }])) } : null,

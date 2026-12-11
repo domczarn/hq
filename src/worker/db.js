@@ -59,6 +59,12 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS leads_created ON leads(client_id, created_at)`,
   `CREATE TABLE IF NOT EXISTS ads (client_id TEXT NOT NULL, ad_id TEXT NOT NULL, name TEXT, campaign_id TEXT, spend INTEGER, impressions INTEGER, clicks INTEGER,
      leads INTEGER, frequency REAL, ctr REAL, ctr_prev REAL, impressions_prev INTEGER, updated_at INTEGER, PRIMARY KEY (client_id, ad_id))`,
+  `CREATE TABLE IF NOT EXISTS client_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT, mood TEXT, text TEXT, by TEXT)`,
+  `CREATE INDEX IF NOT EXISTS client_notes_c ON client_notes(client_id, at)`,
+  `CREATE TABLE IF NOT EXISTS briefs (client_id TEXT NOT NULL, week TEXT NOT NULL, client_text TEXT, internal TEXT, created_at INTEGER, by TEXT, PRIMARY KEY (client_id, week))`,
+  `CREATE TABLE IF NOT EXISTS audits (id TEXT PRIMARY KEY, token TEXT UNIQUE, client_id TEXT, name TEXT, inputs TEXT, result TEXT, zips TEXT, created_at INTEGER, by TEXT)`,
+  `CREATE TABLE IF NOT EXISTS deals (id TEXT PRIMARY KEY, name TEXT NOT NULL, company TEXT, phone TEXT, email TEXT, source TEXT, stage TEXT NOT NULL DEFAULT 'lead',
+     value INTEGER, stage_at TEXT, lost_reason TEXT, notes TEXT, client_id TEXT, next_at INTEGER, created_at INTEGER, updated_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS blobs (key TEXT NOT NULL, part INTEGER NOT NULL, html TEXT, PRIMARY KEY (key, part))`,
 ];
 
@@ -99,7 +105,7 @@ export function ensureSchema(env) {
     // v4: Client Hub extras (Meta spend, report links).
     const ccols = (await env.DB.prepare('PRAGMA table_info(clients)').all()).results.map(c => c.name);
     for (const [col, type] of [['meta_campaigns', 'TEXT'], ['meta_synced_at', 'INTEGER'], ['meta_error', 'TEXT'], ['report_token', 'TEXT'], ['report_billing', 'INTEGER NOT NULL DEFAULT 0'],
-      ['ghl_warn', 'TEXT'], ['avg_job_value', 'INTEGER'], ['booked_out_weeks', 'INTEGER'], ['targets', 'TEXT']])
+      ['ghl_warn', 'TEXT'], ['avg_job_value', 'INTEGER'], ['booked_out_weeks', 'INTEGER'], ['targets', 'TEXT'], ['report_brief', 'INTEGER NOT NULL DEFAULT 0']])
       if (!ccols.includes(col)) await env.DB.prepare(`ALTER TABLE clients ADD COLUMN ${col} ${type}`).run();
     // v5: funnel data (Phase 1 constraint engine).
     const acols = (await env.DB.prepare('PRAGMA table_info(appts)').all()).results.map(c => c.name);

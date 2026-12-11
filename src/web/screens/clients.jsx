@@ -28,7 +28,7 @@ export function Clients() {
     <div class="page-enter">
       <div class="ph">
         <div><h1>Client Hub</h1><p>Every client, their setup, billing and results in one place.</p></div>
-        <div class="actions">{admin && <button class="btn" onClick={() => setMeta(true)}><Icon name="pulse" />Meta ads</button>}<Link href="/zips" class="btn"><Icon name="target" />ZIP Finder</Link><button class="btn primary" onClick={() => setAdding(true)}><Icon name="plus" />New client</button></div>
+        <div class="actions">{admin && <button class="btn" onClick={() => setMeta(true)}><Icon name="pulse" />Meta ads</button>}{admin && <Link href="/pipeline" class="btn"><Icon name="route" />Pipeline</Link>}<Link href="/audit" class="btn"><Icon name="spark" />Prospect audit</Link><Link href="/zips" class="btn"><Icon name="target" />ZIP Finder</Link><button class="btn primary" onClick={() => setAdding(true)}><Icon name="plus" />New client</button></div>
       </div>
       <div class="stats rise">
         <div><b>{list.filter(c => c.status === 'active').length}<span class="of"> / 8</span></b><small>Active clients (goal 8)</small></div>
@@ -58,6 +58,7 @@ export function Clients() {
               {c.ghl_error && <span class="chip bad">GHL error</span>}
               {c.constraint && <span class={'chip cons k-' + c.constraint.key} title="The stage capping this client's results">{c.constraint.key === 'scale' ? 'Ready to scale' : c.constraint.key === 'tracking' ? 'Needs data' : 'Constraint: ' + c.constraint.title}</span>}
             </div>
+            {c.constraint?.health != null && <span class={'hbadge h-' + c.constraint.level} title="Health score">{c.constraint.health}</span>}
             <span class={'chip ' + STATUS[c.status][1]}>{STATUS[c.status][0]}</span>
             <Icon name="chevR" class="chev" />
           </Link>))}</div>}
@@ -185,6 +186,7 @@ export function Report({ token }) {
       <div class="rhead"><Logo /><div><small>Booked &amp; Paid</small><b>Results report</b></div>{d.updatedAt && <span class="chip ok" style="margin-left:auto">Live · updated {ago(d.updatedAt)}</span>}</div>
       <h1>{d.client.name}</h1>
       <p class="muted">{[d.client.owner, [d.client.city, d.client.state].filter(Boolean).join(', '), d.client.start_date ? 'with us since ' + fmtDate(d.client.start_date) : null].filter(Boolean).join(' · ')}</p>
+      {d.brief?.client_text && <section class="setcard rbrief"><small>Update for the week of {weekLabel(d.brief.week)}</small><div class="btext">{d.brief.client_text}</div></section>}
       <h2 class="rsec">Last 4 weeks</h2>
       <div class="stats">
         <div><b>{m4.leads || '–'}</b><small>New leads</small></div>
@@ -292,6 +294,11 @@ function Overview({ d, admin, id, reload }) {
   return (
     <div class="setgrid wide">
       <ConstraintCard id={id} />
+      <div class="two">
+        <HealthCard id={id} />
+        <BriefCard id={id} admin={admin} />
+      </div>
+      <CheckIns id={id} />
       <div class="stats rise" style="margin:0">
         <div><b>{m4.shown}</b><small>Shown, last 4 weeks</small></div>
         <div><b>{pct(m4.shown, m4.booked)}</b><small>Show rate ({m4.booked} booked)</small></div>
@@ -457,6 +464,7 @@ function Performance({ d, id, reload }) {
           {weeks.map(w => <button key={w.week} class="wr" onClick={() => setEdit(w)}><span>{weekLabel(w.week)}</span><span>{w.leads ?? '–'}</span><span>{w.booked ?? '–'}</span><span>{w.shown ?? '–'}</span><span>{w.no_shows ?? '–'}</span><span>{w.ad_spend != null ? usd(w.ad_spend) : '–'}</span><span>{w.jobs_won ?? '–'}</span></button>)}
         </div>
       </section>
+      <SeasonCard id={id} />
       {edit && <WeekSheet w={edit} id={id} onClose={() => setEdit(null)} onDone={reload} />}
     </div>
   );
@@ -725,30 +733,190 @@ const r0 = x => Math.round(x * 10) / 10;
 
 export function ConstraintCard({ id, compact }) {
   const q = useAsync(() => api(`/api/clients/${id}/funnel`), [id]);
-  const d = q.data;
   if (q.error) return null;
-  if (!d) return <section class="ccard rise skeleton" style="height:150px" />;
-  const k = d.constraint;
+  if (!q.data) return <section class="ccard rise skeleton" style="height:150px" />;
+  return <ConstraintView k={q.data.constraint} missing={q.data.missing} href={`/clients/${id}/funnel`} compact={compact} />;
+}
+
+export function ConstraintView({ k, missing = [], href, compact, eyebrow, noAsk, prospect }) {
   const gate = ['tracking', 'capacity', 'budget'].includes(k.key);
   return (
     <section class={'ccard rise k-' + k.key}>
       <div class="cc-top">
-        <span class="cc-eyebrow">{k.key === 'scale' ? 'No constraint found' : gate ? 'Fix first' : 'The constraint'}</span>
-        <Link href={`/clients/${id}/funnel`} class="btn ghost sm">Full funnel<Icon name="chevR" /></Link>
+        <span class="cc-eyebrow">{eyebrow || (k.key === 'scale' || k.key === 'volume' ? 'No constraint found' : gate ? 'Fix first' : 'The constraint')}</span>
+        {href && <Link href={href} class="btn ghost sm">Full funnel<Icon name="chevR" /></Link>}
       </div>
       <h2>{k.title}{k.stage && k.stage.value != null && !gate ? <span class="cc-val"> {fmtStage(k.stage)} <small>vs {fmtTarget(k.stage)} target</small></span> : null}</h2>
       <p class="cc-why">{k.why}</p>
-      {(k.extraShown || k.extraJobs) ? <div class="cc-win">
+      {(k.extraShown || k.extraJobs || k.extraWinsPct) ? <div class="cc-win">
         {k.extraShown ? <div><b>+{k.extraShown}</b><small>shown appts / month</small></div> : null}
-        {k.extraJobs ? <div><b>+{k.extraJobs}</b><small>jobs / month for the client</small></div> : null}
-        {k.clientRevenue ? <div><b>{money(k.clientRevenue)}</b><small>client revenue / month</small></div> : null}
+        {k.extraJobs ? <div><b>+{k.extraJobs}</b><small>{prospect ? 'more jobs / month' : 'jobs / month for the client'}</small></div> : null}
+        {k.clientRevenue ? <div><b>{money(k.clientRevenue)}</b><small>{prospect ? 'more revenue / month' : 'client revenue / month'}</small></div> : null}
         {k.yourFees ? <div><b>{money(k.yourFees)}</b><small>your fees / month</small></div> : null}
+        {k.extraWinsPct ? <div><b>+{k.extraWinsPct}%</b><small>more signed clients</small></div> : null}
       </div> : null}
       {!compact && <ul class="cc-fix">{k.fixes.map(f => <li key={f}><Icon name="check" />{f}</li>)}</ul>}
-      <div class="cc-act">
+      {!noAsk && <div class="cc-act">
         {k.sop ? <Link href={`/sops/d/${k.sop.id}`} class="btn violet"><Icon name="book" />Open SOP: {k.sop.title}</Link> : <Link href={`/ask?q=${encodeURIComponent('How do I fix ' + k.title.toLowerCase() + ' for a deck builder client?')}`} class="btn violet"><Icon name="spark" />Ask HQ how to fix it</Link>}
-        {d.missing.length ? <span class="cc-miss">For a sharper diagnosis: {d.missing.join(' · ')}</span> : null}
+        {missing.length ? <span class="cc-miss">For a sharper diagnosis: {missing.join(' · ')}</span> : null}
+      </div>}
+    </section>
+  );
+}
+
+// ---------- Health ----------
+export function Ring({ score, level, size = 76 }) {
+  const r = size / 2 - 6, c = 2 * Math.PI * r;
+  return (
+    <svg class={'ring h-' + level} width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Health ${score} out of 100`}>
+      <circle cx={size / 2} cy={size / 2} r={r} class="rt" />
+      <circle cx={size / 2} cy={size / 2} r={r} class="rv" style={`stroke-dasharray:${c};stroke-dashoffset:${c * (1 - score / 100)}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+      <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle">{score}</text>
+    </svg>
+  );
+}
+
+function HealthCard({ id }) {
+  const q = useAsync(() => api(`/api/clients/${id}/health`), [id]);
+  const h = q.data;
+  if (!h) return <section class="setcard rise skeleton" style="height:220px" />;
+  return (
+    <section class="setcard rise" style="--i:1">
+      <div style="display:flex;gap:16px;align-items:center;margin-bottom:14px">
+        <Ring score={h.score} level={h.level} />
+        <div><h2>Health {h.level === 'healthy' ? 'good' : h.level === 'watch' ? 'needs watching' : 'at risk'}</h2>
+          <p style="margin:0" class="muted">{h.first90 ? `Day ${h.startedDays} of the first 90, the window that decides whether clients stay.` : 'Early warning for churn, from results, trend, contact, billing and syncs.'}</p></div>
       </div>
+      <div class="hparts">{h.parts.map(p => (
+        <div key={p.key}><span>{p.label}</span><i><b style={`width:${p.score / p.max * 100}%`} class={p.score >= p.max * 0.75 ? 'ok' : p.score >= p.max * 0.4 ? 'warn' : 'bad'} /></i><small>{p.note}</small></div>))}
+      </div>
+    </section>
+  );
+}
+
+function CheckIns({ id }) {
+  const q = useAsync(() => api(`/api/clients/${id}/notes`), [id]);
+  const [open, setOpen] = useState(false);
+  const del = async n => { if (!confirm('Delete this check-in?')) return; await api(`/api/clients/${id}/notes/${n.id}`, { method: 'DELETE' }); q.reload(); };
+  const notes = q.data?.notes || [];
+  return (
+    <section class="setcard rise" style="--i:2">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap">
+        <div><h2>Check-ins</h2><p>Log every call or message with the client. Going quiet is the first churn signal.</p></div>
+        <button class="btn primary sm" onClick={() => setOpen(true)}><Icon name="plus" />Log a check-in</button>
+      </div>
+      {!notes.length ? <div class="empty">No check-ins yet.</div> : <div class="notes-list">{notes.slice(0, 8).map(n => (
+        <div key={n.id} class="nrow"><span class={'mood m-' + n.mood} title={n.mood} />
+          <div class="t"><b>{n.kind === 'call' ? 'Call' : n.kind === 'meeting' ? 'Meeting' : n.kind === 'message' ? 'Message' : 'Note'}<span class="dim"> · {ago(n.at)}{n.by_name ? ' · ' + n.by_name : ''}</span></b>{n.text && <p>{n.text}</p>}</div>
+          <button class="btn ghost icon sm" aria-label="Delete" onClick={() => del(n)}><Icon name="trash" /></button></div>))}
+      </div>}
+      {open && <CheckInSheet id={id} onClose={() => setOpen(false)} onDone={q.reload} />}
+    </section>
+  );
+}
+
+function CheckInSheet({ id, onClose, onDone }) {
+  const [kind, setKind] = useState('call'), [mood, setMood] = useState('good'), [text, setText] = useState(''), [date, setDate] = useState(today());
+  const go = async close => { try { await api(`/api/clients/${id}/notes`, { method: 'POST', body: { kind, mood, text, date } }); toast('Check-in logged'); close(); onDone(); } catch (e) { toast(e.message, 'bad'); } };
+  return (
+    <Sheet open onClose={onClose} title="Log a check-in" footer={close => <><button class="btn ghost" onClick={close}>Cancel</button><button class="btn primary" onClick={() => go(close)}>Save</button></>}>
+      <div class="field"><span>Type</span><div class="segmented">{[['call', 'Call'], ['message', 'Message'], ['meeting', 'Meeting'], ['note', 'Note']].map(([k, l]) => <button key={k} class={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{l}</button>)}</div></div>
+      <div class="field"><span>How did it go?</span><div class="segmented">{[['good', 'Good'], ['ok', 'Neutral'], ['bad', 'Bad']].map(([k, l]) => <button key={k} class={mood === k ? 'on' : ''} onClick={() => setMood(k)}>{l}</button>)}</div></div>
+      <label class="field"><span>Notes</span><textarea class="input" rows={4} style="height:auto;padding:12px 14px" value={text} onInput={e => setText(e.target.value)} placeholder="What did they say? Anything to act on?" /></label>
+      <label class="field"><span>Date</span><input class="input" type="date" value={date} max={today()} onInput={e => setDate(e.target.value)} /></label>
+    </Sheet>
+  );
+}
+
+// ---------- Weekly brief ----------
+function BriefCard({ id, admin }) {
+  const q = useAsync(() => api(`/api/clients/${id}/brief`), [id]);
+  const [busy, setBusy] = useState(false), [edit, setEdit] = useState(null);
+  const b = q.data?.brief;
+  const gen = async () => { setBusy(true); try { await api(`/api/clients/${id}/brief`, { method: 'POST', body: {} }); q.reload(); toast('Brief written'); } catch (e) { toast(e.message, 'bad', 6000); } setBusy(false); };
+  const save = async () => { await api(`/api/clients/${id}/brief`, { method: 'POST', body: { edit } }); setEdit(null); q.reload(); toast('Saved'); };
+  return (
+    <section class="setcard rise" style="--i:2">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div><h2>Weekly brief</h2><p style="margin:0 0 12px">{b ? `Week of ${weekLabel(b.week)}, written ${ago(b.created_at)}` : 'AI writes the client update and your to-do list from the numbers. Auto-drafted every Monday. Never sent.'}</p></div>
+        <button class="btn sm" onClick={gen} disabled={busy}>{busy ? <span class="spinner" /> : <><Icon name="spark" />{b ? 'Rewrite' : 'Write now'}</>}</button>
+      </div>
+      {b && <>
+        {edit != null ? <textarea class="input btext-edit" rows={8} value={edit} onInput={e => setEdit(e.target.value)} /> : <div class="btext">{b.client_text}</div>}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">
+          {edit != null ? <><button class="btn primary sm" onClick={save}>Save</button><button class="btn ghost sm" onClick={() => setEdit(null)}>Cancel</button></> :
+            <><button class="btn sm" onClick={() => { navigator.clipboard.writeText(b.client_text); toast('Copied'); }}><Icon name="copy" />Copy</button><button class="btn ghost sm" onClick={() => setEdit(b.client_text)}><Icon name="edit" />Edit</button></>}
+          {admin && <label class="check" style="font-size:13px;margin-left:auto"><input type="checkbox" checked={!!q.data.onReport} onChange={async e => { await api(`/api/clients/${id}/brief`, { method: 'POST', body: { onReport: e.target.checked } }); q.reload(); }} />Show on report link</label>}
+        </div>
+        {b.internal?.length > 0 && <><small class="muted">Your actions this week</small><ul class="cc-fix" style="margin:8px 0 0">{b.internal.map(x => <li key={x}><Icon name="check" />{x}</li>)}</ul></>}
+      </>}
+    </section>
+  );
+}
+
+// ---------- What-if simulator ----------
+export function Simulator({ inputs = {}, targets = {}, fee = 14700, title = 'What-if simulator', sub = 'Drag any stage and watch the month change. Starts from the last 28 days.' }) {
+  const start = () => ({
+    spend: Math.round((inputs.spend || 150000) / 100), cpl: Math.round(inputs.cpl || targets.cpl || 43),
+    book: Math.round(inputs.book != null ? inputs.book * 100 : targets.book || 30), show: Math.round(inputs.show != null ? inputs.show * 100 : targets.show || 85),
+    close: Math.round(inputs.close != null ? inputs.close * 100 : targets.close || 27), job: Math.round((inputs.avgJob || 1400000) / 100),
+  });
+  const [v, setV] = useState(start);
+  const base = useMemo(start, [inputs]);
+  const calc = x => {
+    const leads = x.cpl > 0 ? x.spend / x.cpl : 0, booked = leads * x.book / 100, shown = booked * x.show / 100, jobs = shown * x.close / 100;
+    const revenue = jobs * x.job, fees = shown * fee / 100;
+    return { leads, booked, shown, jobs, revenue, fees, cps: shown ? (x.spend + fees) / shown : 0, roas: x.spend + fees > 0 ? revenue / (x.spend + fees) : 0 };
+  };
+  const now = calc(v), was = calc(base);
+  const rows = [['spend', 'Monthly ad spend', 0, 10000, 100, '$'], ['cpl', 'Cost per lead', 10, 200, 1, '$'], ['book', 'Lead → booked', 5, 80, 1, '%'], ['show', 'Show rate', 30, 100, 1, '%'], ['close', 'Close rate', 5, 60, 1, '%'], ['job', 'Average job', 2000, 50000, 500, '$']];
+  const toTarget = () => setV({ ...v, cpl: targets.cpl || 43, book: targets.book || 30, show: targets.show || 85, close: targets.close || 27 });
+  const delta = (a, b, f = x => Math.round(x * 10) / 10) => { const d = a - b; return Math.abs(d) < 0.05 ? null : <em class={d > 0 ? 'pos' : 'neg'}>{d > 0 ? '+' : ''}{f(d)}</em>; };
+  const usd0 = x => '$' + Math.round(x).toLocaleString('en-US');
+  return (
+    <section class="setcard rise sim" style="--i:2">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap">
+        <div><h2>{title}</h2><p>{sub}</p></div>
+        <div style="display:flex;gap:8px"><button class="btn sm" onClick={toTarget}>All stages to target</button><button class="btn ghost sm" onClick={() => setV(base)}>Reset</button></div>
+      </div>
+      <div class="simgrid">
+        <div class="sliders">{rows.map(([k, l, min, max, step, u]) => (
+          <label key={k} class="sl"><span>{l}<b>{u === '$' ? '$' + Number(v[k]).toLocaleString('en-US') : v[k] + '%'}</b></span>
+            <input type="range" min={min} max={max} step={step} value={v[k]} onInput={e => setV({ ...v, [k]: Number(e.target.value) })} /></label>))}
+        </div>
+        <div class="simout">
+          <div><small>Leads</small><b>{Math.round(now.leads * 10) / 10}</b>{delta(now.leads, was.leads)}</div>
+          <div><small>Booked</small><b>{Math.round(now.booked * 10) / 10}</b>{delta(now.booked, was.booked)}</div>
+          <div><small>Shown</small><b>{Math.round(now.shown * 10) / 10}</b>{delta(now.shown, was.shown)}</div>
+          <div><small>Jobs won</small><b>{Math.round(now.jobs * 10) / 10}</b>{delta(now.jobs, was.jobs)}</div>
+          <div class="wide"><small>Client revenue / month</small><b class="mint">{usd0(now.revenue)}</b>{delta(now.revenue, was.revenue, usd0)}</div>
+          <div><small>Return on spend + fees</small><b>{now.roas.toFixed(1)}x</b>{delta(now.roas, was.roas, x => x.toFixed(1) + 'x')}</div>
+          <div><small>Cost per shown appt</small><b>{usd0(now.cps)}</b></div>
+          <div class="wide"><small>Your fees / month</small><b class="violet">{usd0(now.fees)}</b>{delta(now.fees, was.fees, usd0)}</div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ---------- Season plan ----------
+function SeasonCard({ id }) {
+  const q = useAsync(() => api(`/api/clients/${id}/season`), [id]);
+  const d = q.data;
+  if (!d) return null;
+  const max = Math.max(...d.months.map(m => m.index));
+  const cur = d.months[0];
+  return (
+    <section class="setcard rise" style="--i:3">
+      <h2>Season plan</h2>
+      <p>Ad budget and offer by month, around {money(d.base)} / month average. Curve: {d.source}.</p>
+      <div class="season">{d.months.map((m, i) => (
+        <div key={m.month} class={'sm' + (i === 0 ? ' now' : '')} title={m.theme}>
+          <div class="sb"><i style={`height:${m.index / max * 100}%`} /></div>
+          <b>{money(m.budget)}</b><small>{m.label}</small>
+        </div>))}
+      </div>
+      <div class="snow"><span class="chip code">This month</span> Budget <b>{money(cur.budget)}</b> · Offer: <b>{cur.theme}</b></div>
     </section>
   );
 }
@@ -756,6 +924,8 @@ export function ConstraintCard({ id, compact }) {
 function Funnel({ c, id }) {
   const q = useAsync(() => api(`/api/clients/${id}/funnel`), [id]);
   const lq = useAsync(() => api(`/api/clients/${id}/leads`), [id]);
+  const bq = useAsync(() => api('/api/benchmarks'), []);
+  const own = bq.data?.stages || {};
   const [edit, setEdit] = useState(false), [filter, setFilter] = useState('all');
   const d = q.data;
   if (q.error) return <ErrorBox error={q.error} />;
@@ -778,6 +948,7 @@ function Funnel({ c, id }) {
             <span class="tg">target {fmtTarget(st)}</span>
             <span class="ct">{st.status === 'nodata' ? 'not enough data' : st.counts}</span>
             {st.key === 'show' && st.gapDays != null && <span class="ct">booked {st.gapDays} days out</span>}
+            {own[st.key] && <span class="own">your clients: {st.unit === '$' ? '$' + Math.round(own[st.key].median) : own[st.key].median + (st.unit === 'min' ? ' min' : '%')}</span>}
             {d.constraint.key === st.key && <span class="cflag">Constraint</span>}
           </div>))}
         </div>
@@ -787,6 +958,7 @@ function Funnel({ c, id }) {
           {d.flow.spend ? <span class="dim" style="margin-left:auto">{money(d.flow.spend)} ad spend</span> : null}
         </div>
       </section>
+      <Simulator inputs={d.inputs} targets={d.targets} fee={d.inputs?.fee || 14700} />
       {d.ads?.length > 0 && <section class="setcard rise" style="--i:2">
         <h2>Ads, last 7 days</h2><p>Tired = click rate down 20%+ on the week before while people see it 2+ times. Replace those first.</p>
         <div class="adtable">
@@ -829,6 +1001,9 @@ function TargetsSheet({ c, d, id, onClose, onDone }) {
   const [f, setF] = useState({ ...Object.fromEntries(keys.map(([k]) => [k, String(d.targets[k])])), avg_job_value: c.avg_job_value != null ? String(c.avg_job_value / 100) : '', booked_out_weeks: c.booked_out_weeks != null ? String(c.booked_out_weeks) : '' });
   const set = k => e => setF({ ...f, [k]: e.target.value.replace(/[^\d.]/g, '') });
   const go = async close => { try { await api(`/api/clients/${id}/targets`, { method: 'PUT', body: f }); toast('Targets saved'); close(); onDone(); } catch (e) { toast(e.message, 'bad'); } };
+  const bq = useAsync(() => api('/api/benchmarks'), []);
+  const own = bq.data?.stages || {};
+  const useOwn = () => setF({ ...f, ...Object.fromEntries(Object.entries(own).map(([k, v]) => [k, String(v.median)])) });
   return (
     <Sheet open onClose={onClose} title="Targets and client facts" sub="Defaults come from 2026 industry benchmarks. Change any to fit this client."
       footer={close => <><button class="btn ghost" onClick={close}>Cancel</button><button class="btn primary" onClick={() => go(close)}>Save</button></>}>
@@ -836,7 +1011,8 @@ function TargetsSheet({ c, d, id, onClose, onDone }) {
         <label class="field"><span>Average job value ($)</span><input class="input" inputMode="decimal" value={f.avg_job_value} onInput={set('avg_job_value')} placeholder="14000" /><small>Used until GHL has 2+ won jobs with values.</small></label>
         <label class="field"><span>Weeks booked out</span><input class="input" inputMode="numeric" value={f.booked_out_weeks} onInput={set('booked_out_weeks')} placeholder="3" /><small>6+ makes capacity the constraint.</small></label>
       </div>
-      <div class="g2">{keys.map(([k, l]) => <label key={k} class="field"><span>{l}</span><input class="input" inputMode="decimal" value={f[k]} onInput={set(k)} /><small>{d.stages.find(s => s.key === k)?.source}</small></label>)}</div>
+      {Object.keys(own).length > 0 && <button class="btn sm" style="margin-bottom:14px" onClick={useOwn}>Use my clients' medians ({Object.keys(own).length} stages)</button>}
+      <div class="g2">{keys.map(([k, l]) => <label key={k} class="field"><span>{l}</span><input class="input" inputMode="decimal" value={f[k]} onInput={set(k)} /><small>{d.stages.find(s => s.key === k)?.source}{own[k] ? ` · your clients: ${own[k].median}` : ''}</small></label>)}</div>
     </Sheet>
   );
 }

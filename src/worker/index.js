@@ -11,6 +11,8 @@ import { syncTick } from './sync.js';
 import { handleClients, handleAlerts, handleReport, ghlTick } from './clients.js';
 import { handleMeta, metaTick } from './meta.js';
 import { handleFunnel } from './funnel.js';
+import { handleHealth, briefTick } from './health.js';
+import { handleAudits, handlePublicAudit, handlePipeline, handleBenchmarks } from './growth.js';
 import { handleZips } from './zips.js';
 
 const SECURITY = {
@@ -36,13 +38,17 @@ async function api(request, env, ctx, path) {
   const user = await currentUser(request, env);
   // Changes need a custom header, which a cross-site form or image tag cannot send.
   if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('x-hq') !== '1') throw new HttpError(403, 'Blocked.');
-  const pre = (await handleReport(request, env, path)) || (await handleGoogleAuth(request, env, path, user)) || (await handleAuth(request, env, path, user));
+  const pre = (await handleReport(request, env, path)) || (await handlePublicAudit(request, env, path)) || (await handleGoogleAuth(request, env, path, user)) || (await handleAuth(request, env, path, user));
   if (pre) return pre;
   if (!user) throw new HttpError(401, 'Sign in first.');
   return (await handleUsers(request, env, path, user))
     || (await handleOrganise(request, env, path, user))
     || (await handleSearch(request, env, path, user))
     || (await handleFunnel(request, env, path, user))
+    || (await handleHealth(request, env, path, user))
+    || (await handleAudits(request, env, path, user))
+    || (await handlePipeline(request, env, path, user))
+    || (await handleBenchmarks(request, env, path, user))
     || (await handleClients(request, env, path, user))
     || (await handleAlerts(request, env, path, user))
     || (await handleMeta(request, env, path, user))
@@ -81,6 +87,8 @@ export default {
       catch (e) { console.error('GHL sync failed', e.stack || e); }
       try { await metaTick(env); }
       catch (e) { console.error('Meta sync failed', e.stack || e); }
+      try { await briefTick(env); }
+      catch (e) { console.error('Weekly brief failed', e.stack || e); }
     })());
   },
 };

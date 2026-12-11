@@ -7,6 +7,7 @@ const NAV = [
   { href: '/sops', icon: 'book', label: 'SOP Library', short: 'SOPs', match: p => p.startsWith('/sops') },
   { href: '/ask', icon: 'spark', label: 'Ask HQ', short: 'Ask', match: p => p.startsWith('/ask') },
   { href: '/clients', icon: 'users', label: 'Client Hub', short: 'Clients', match: p => p.startsWith('/clients') || p === '/zips', hub: true },
+  { href: '/pipeline', icon: 'route', label: 'Pipeline', match: p => p.startsWith('/pipeline') || p.startsWith('/audit'), adminOnly: true, noTab: 'always' },
   { href: '/activity', icon: 'pulse', label: 'Activity', match: p => p.startsWith('/activity'), noTab: 'hub' },
   { href: '/settings', icon: 'settings', label: 'Settings', match: p => p.startsWith('/settings') },
 ];
@@ -26,7 +27,7 @@ export function Shell({ children }) {
   const user = useStore(s => s.user);
   const hub = ['admin', 'editor'].includes(user?.role);
   const alertCount = useStore(s => (s.alerts || []).length);
-  const nav = NAV.filter(n => !n.hub || hub), tabs = nav.filter(n => !(n.noTab === 'hub' && hub));
+  const nav = NAV.filter(n => (!n.hub || hub) && (!n.adminOnly || user?.role === 'admin')), tabs = nav.filter(n => n.noTab !== 'always' && !(n.noTab === 'hub' && hub));
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => { const f = () => setScrolled(scrollY > 4); addEventListener('scroll', f, { passive: true }); return () => removeEventListener('scroll', f); }, []);
   useKey(e => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k', e => { e.preventDefault(); store.set({ palette: !store.state.palette }); });

@@ -126,8 +126,73 @@ const PLAYBOOK = {
 const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const r1 = x => x == null ? null : Math.round(x * 10) / 10;
 
-export async function diagnose(env, c, { withSop = null } = {}) {
-  const T = { ...DEFAULT_TARGETS, ...(c.targets ? JSON.parse(c.targets) : {}) };
+// Pure engine: takes funnel numbers (rates as fractions, null when unknown) and returns stages + the constraint.
+// Used for live clients (diagnose), prospect audits and what-if.
+export function engine(x, T0 = {}) {
+  const T = { ...DEFAULT_TARGETS, ...T0 };
+  const stage = (key, label, value, target, unit, lowerIsBetter, n, extra = {}) => {
+    let status = 'nodata', ratio = null;
+    if (value != null && Number.isFinite(value)) {
+      ratio = lowerIsBetter ? (value <= 0 ? 2 : target / value) : value / target;
+      status = ratio >= 0.95 ? 'ok' : ratio >= 0.7 ? 'warn' : 'bad';
+    }
+    return { key, label, value: unit === '%' && value != null ? r1(value * 100) : r1(value), target: unit === '%' ? r1(target * 100) : target, unit, lowerIsBetter, status, ratio, n, source: TARGET_SOURCES[key], ...extra };
+  };
+  const ct = x.counts || {};
+  const stages = [
+    stage('ctr', 'Ad click rate', x.ctr, T.ctr / 100, '%', false, ct.imp || 0, { counts: ct.ctr }),
+    stage('cvr', 'Click → lead', x.cvr, T.cvr / 100, '%', false, ct.clk || 0, { counts: ct.cvr }),
+    stage('cpl', 'Cost per lead', x.cpl, T.cpl, '$', true, x.leads || 0, { counts: ct.cpl }),
+    stage('speed', 'Speed to lead', x.speed, T.speed, 'min', true, ct.speedN || 0, { counts: ct.speed }),
+    stage('book', 'Lead → booked', x.book, T.book / 100, '%', false, ct.bookN || 0, { counts: ct.book }),
+    stage('show', 'Show rate', x.show, T.show / 100, '%', false, ct.showN || 0, { counts: ct.show, gapDays: x.gapDays ?? null }),
+    stage('close', 'Close rate', x.close, T.close / 100, '%', false, ct.closeN || 0, { counts: ct.close }),
+  ];
+  const leads = x.leads || 0;
+  const bookR = x.book ?? T.book / 100, showR = x.show ?? T.show / 100, closeR = x.close ?? T.close / 100;
+  const shownMo = leads * bookR * showR, jobsMo = shownMo * closeR;
+  let pick = null, best = 0;
+  for (const st of stages) {
+    if (st.status === 'nodata' || st.status === 'ok' || !st.ratio || ['cpl', 'speed'].includes(st.key)) continue;
+    const u = jobsMo * (1 / st.ratio - 1); // raising this stage to target multiplies everything after it
+    if (u > best) { best = u; pick = st.key; }
+  }
+  const sp = stages.find(st => st.key === 'speed');
+  if (pick === 'book' && sp.status === 'bad') pick = 'speed';
+  if (!pick && sp.status === 'bad' && x.book == null) pick = 'speed';
+  if (!pick && stages.find(st => st.key === 'cpl').status === 'bad') pick = 'cpl';
+  const gate = x.gate || null;
+  const key = gate || pick || (stages.filter(st => st.status !== 'nodata').length >= 4 ? 'scale' : 'tracking');
+  const p = PLAYBOOK[key];
+  const fee = x.fee ?? 14700;
+  const extraJobs = gate || !best ? null : best;
+  const extraShown = gate || !best ? null : key === 'close' ? 0 : best / closeR;
+  return {
+    stages, targets: T, gate,
+    flow: { leads, shown: r1(shownMo), jobs: r1(jobsMo), spend: x.spend || 0, avgJob: x.avgJob || null, gapDays: x.gapDays ?? null },
+    constraint: {
+      key, title: p.title, why: p.why, fixes: p.fixes, sopQuery: p.sop,
+      stage: stages.find(st => st.key === key) || null,
+      extraShown: extraShown != null ? r1(extraShown) : null, extraJobs: extraJobs != null ? r1(extraJobs) : null,
+      clientRevenue: extraJobs && x.avgJob ? Math.round(extraJobs * x.avgJob) : null,
+      yourFees: extraShown ? Math.round(extraShown * fee) : null,
+    },
+  };
+}
+
+export async function findSop(env, user, query) {
+  try {
+    // Only link an SOP that clearly matches; otherwise the card offers Ask HQ instead of a wrong document.
+    const words = terms(query), r = await search(env, user, query, 3);
+    for (const h of r) {
+      const text = (h.title + ' ' + h.matches.map(x => x.heading + ' ' + x.snippet).join(' ')).toLowerCase();
+      if (h.titleHit || words.filter(w => text.includes(w.toLowerCase())).length >= Math.min(2, words.length)) return { id: h.id, title: h.title, code: h.code };
+    }
+  } catch {}
+  return null;
+}
+
+export async function gather(env, c) {
   const t = now(), w28 = t - 28 * DAY;
   const monday28 = new Date(w28 - ((new Date(w28).getUTCDay() + 6) % 7) * DAY).toISOString().slice(0, 10);
   const [m, leadRows, appts, won, bal] = await Promise.all([
@@ -140,103 +205,46 @@ export async function diagnose(env, c, { withSop = null } = {}) {
   const L = leadRows.results;
   const leads28 = L.filter(l => l.created_at > w28);
   const leadCount = leads28.length || m.gleads || 0;
-  // Speed: minutes from lead to first outbound touch.
   const speeds = leads28.filter(l => l.touched_at).map(l => Math.max(0, (l.touched_at - l.created_at) / 60000));
-  const speedMed = median(speeds), within5 = speeds.length ? speeds.filter(x => x <= 5).length / speeds.length : null;
-  // Book rate: mature cohort (leads 7 to 42 days old) so recent leads haven't had time to book are left out.
-  const cohort = L.filter(l => l.created_at < t - 7 * DAY);
-  const book = cohort.length >= 5 ? cohort.filter(l => l.booked_at).length / cohort.length : null;
-  // Show rate: resolved appointments in the last 6 weeks.
+  const within5 = speeds.length ? speeds.filter(v => v <= 5).length / speeds.length : null;
+  // Book rate: mature cohort (leads 7 to 42 days old), so leads that haven't had time to book are left out.
+  const cohort = L.filter(l => l.created_at < t - 7 * DAY), booked = cohort.filter(l => l.booked_at).length;
   const A = appts.results, showed = A.filter(a => a.status === 'showed').length, noshow = A.filter(a => a.status === 'noshow').length;
-  const show = showed + noshow >= 4 ? showed / (showed + noshow) : null;
   const gaps = A.filter(a => a.created_at && a.start_at > a.created_at).map(a => (a.start_at - a.created_at) / DAY);
-  // Close: GHL opportunities first, else jobs typed in weekly numbers.
   let close = null, closeSrc = null;
-  if ((won.decided || 0) >= 3 || (won.showed || 0) >= 5 && won.won) { close = won.won / Math.max(won.showed, 1); closeSrc = 'GHL opportunities'; }
+  if ((won.decided || 0) >= 3 || ((won.showed || 0) >= 5 && won.won)) { close = won.won / Math.max(won.showed, 1); closeSrc = 'GHL opportunities'; }
   else if ((m.jobs || 0) > 0 && (m.shown || 0) >= 4) { close = m.jobs / m.shown; closeSrc = 'weekly numbers'; }
-  const avgJob = won.avg_value && won.won >= 2 ? won.avg_value : c.avg_job_value || null;
-  const ctr = m.imp >= 1000 ? m.clk / m.imp : null;
-  const cvr = m.clk >= 50 && m.mleads != null ? (m.mleads || 0) / m.clk : null;
-  const cpl = m.spend > 0 && leadCount >= 3 ? m.spend / 100 / leadCount : null;
-
-  const stage = (key, label, value, target, unit, lowerIsBetter, n, extra = {}) => {
-    let status = 'nodata', ratio = null;
-    if (value != null) {
-      ratio = lowerIsBetter ? (value <= 0 ? 2 : target / value) : value / target;
-      status = ratio >= 0.95 ? 'ok' : ratio >= 0.7 ? 'warn' : 'bad';
-    }
-    return { key, label, value: unit === '%' && value != null ? r1(value * 100) : r1(value), target, unit, lowerIsBetter, status, ratio, n, source: TARGET_SOURCES[key], ...extra };
-  };
-  const stages = [
-    stage('ctr', 'Ad click rate', ctr, T.ctr / 100, '%', false, m.imp || 0, { counts: `${(m.clk || 0).toLocaleString()} clicks / ${(m.imp || 0).toLocaleString()} views` }),
-    stage('cvr', 'Click → lead', cvr, T.cvr / 100, '%', false, m.clk || 0, { counts: `${m.mleads || 0} Meta leads` }),
-    stage('cpl', 'Cost per lead', cpl, T.cpl, '$', true, leadCount, { counts: `${leadCount} leads` }),
-    stage('speed', 'Speed to lead', speedMed, T.speed, 'min', true, speeds.length, { counts: speeds.length ? `${Math.round(within5 * 100)}% within 5 min` : 'no replies found yet' }),
-    stage('book', 'Lead → booked', book, T.book / 100, '%', false, cohort.length, { counts: `${cohort.filter(l => l.booked_at).length} of ${cohort.length} leads` }),
-    stage('show', 'Show rate', show, T.show / 100, '%', false, showed + noshow, { counts: `${showed} showed, ${noshow} no-shows`, gapDays: r1(median(gaps)) }),
-    stage('close', 'Close rate', close, T.close / 100, '%', false, won.showed || m.shown || 0, { counts: closeSrc ? `from ${closeSrc}` : 'add won jobs in GHL or weekly numbers' }),
-  ];
-  // Undo the % scaling on targets for display.
-  for (const s of stages) if (s.unit === '%') s.target = r1(s.target * 100);
-
-  // Monthly flow, using targets where a stage has no data.
-  const bookR = book ?? T.book / 100, showR = show ?? T.show / 100, closeR = close ?? T.close / 100;
-  const shownMo = leadCount * bookR * showR, jobsMo = shownMo * closeR;
-  const uplift = s => {
-    if (s.status === 'nodata' || s.status === 'ok' || !s.ratio) return 0;
-    const f = 1 / s.ratio - 1; // raising this stage to target multiplies everything after it
-    if (s.key === 'close') return jobsMo * f;
-    if (s.key === 'cpl') return 0; // cost, not volume: shown only if nothing else is wrong
-    if (s.key === 'speed') return 0; // speed acts through booking (handled below)
-    return jobsMo * f;
-  };
-  let pick = null, best = 0;
-  for (const s of stages) { const u = uplift(s); if (u > best) { best = u; pick = s.key; } }
-  // Booking with slow replies: the cause is speed.
-  const speedStage = stages.find(s => s.key === 'speed');
-  if (pick === 'book' && speedStage.status === 'bad') pick = 'speed';
-  if (!pick && speedStage.status === 'bad' && (book == null)) pick = 'speed';
-
-  // Gates that override the funnel maths.
+  const ghlOn = !!c.ghl_token, metaOn = !!c.meta_campaigns;
   let gate = null;
-  const ghlOn = !!c.ghl_token, metaOn = !!(c.meta_campaigns);
   if (c.booked_out_weeks >= 6) gate = 'capacity';
   else if (bal.floats > 0 && (bal.float_left || 0) <= 0) gate = 'budget';
   else if (!ghlOn || (!metaOn && !leadCount)) gate = 'tracking';
   else if (metaOn && (m.mleads || 0) > 5 && !leadCount) gate = 'tracking';
-  const key = gate || pick || (stages.filter(s => s.status !== 'nodata').length >= 4 ? 'scale' : 'tracking');
-  const p = PLAYBOOK[key];
-
-  const fee = feeFor(c.plan, 99);
-  const extraJobs = gate ? null : best || null;
-  const extraShown = gate || !best ? null : key === 'close' ? 0 : best / closeR;
-  let sop = null;
-  if (withSop) {
-    try {
-      // Only link an SOP that clearly matches; otherwise the card offers Ask HQ instead of a wrong document.
-      const words = terms(p.sop), r = await search(env, withSop, p.sop, 3);
-      for (const h of r) {
-        const text = (h.title + ' ' + h.matches.map(x => x.heading + ' ' + x.snippet).join(' ')).toLowerCase();
-        if (h.titleHit || words.filter(w => text.includes(w.toLowerCase())).length >= Math.min(2, words.length)) { sop = { id: h.id, title: h.title, code: h.code }; break; }
-      }
-    } catch {}
-  }
-  const missing = [];
-  if (!ghlOn) missing.push('Connect GHL');
-  if (!metaOn) missing.push('Tick Meta campaigns');
-  if (!avgJob) missing.push('Set average job value');
-  if (c.booked_out_weeks == null) missing.push('Set weeks booked out');
   return {
-    stages, targets: T, gate, missing,
-    flow: { leads: leadCount, shown: r1(shownMo), jobs: r1(jobsMo), spend: m.spend || 0, avgJob, gapDays: r1(median(gaps)) },
-    constraint: {
-      key, title: p.title, why: p.why, fixes: p.fixes, sop,
-      stage: stages.find(s => s.key === key) || null,
-      extraShown: extraShown != null ? r1(extraShown) : null, extraJobs: extraJobs != null ? r1(extraJobs) : null,
-      clientRevenue: extraJobs && avgJob ? Math.round(extraJobs * avgJob) : null,
-      yourFees: extraShown ? Math.round(extraShown * fee) : null,
+    ctr: m.imp >= 1000 ? m.clk / m.imp : null,
+    cvr: m.clk >= 50 && m.mleads != null ? (m.mleads || 0) / m.clk : null,
+    cpl: m.spend > 0 && leadCount >= 3 ? m.spend / 100 / leadCount : null,
+    speed: median(speeds), book: cohort.length >= 5 ? booked / cohort.length : null,
+    show: showed + noshow >= 4 ? showed / (showed + noshow) : null, close,
+    leads: leadCount, spend: m.spend || 0, gapDays: r1(median(gaps)),
+    avgJob: won.avg_value && won.won >= 2 ? won.avg_value : c.avg_job_value || null,
+    fee: feeFor(c.plan, 99), gate,
+    counts: {
+      imp: m.imp || 0, clk: m.clk || 0, speedN: speeds.length, bookN: cohort.length, showN: showed + noshow, closeN: won.showed || m.shown || 0,
+      ctr: `${(m.clk || 0).toLocaleString()} clicks / ${(m.imp || 0).toLocaleString()} views`, cvr: `${m.mleads || 0} Meta leads`, cpl: `${leadCount} leads`,
+      speed: speeds.length ? `${Math.round(within5 * 100)}% within 5 min` : 'no replies found yet', book: `${booked} of ${cohort.length} leads`,
+      show: `${showed} showed, ${noshow} no-shows`, close: closeSrc ? `from ${closeSrc}` : 'add won jobs in GHL or weekly numbers',
     },
+    missing: [!ghlOn && 'Connect GHL', !metaOn && 'Tick Meta campaigns', !(c.avg_job_value || (won.won >= 2 && won.avg_value)) && 'Set average job value', c.booked_out_weeks == null && 'Set weeks booked out'].filter(Boolean),
   };
+}
+
+export async function diagnose(env, c, { withSop = null } = {}) {
+  const x = await gather(env, c);
+  const out = engine(x, c.targets ? JSON.parse(c.targets) : {});
+  out.missing = x.missing; out.inputs = { ctr: x.ctr, cvr: x.cvr, cpl: x.cpl, speed: x.speed, book: x.book, show: x.show, close: x.close, leads: x.leads, spend: x.spend, avgJob: x.avgJob, fee: x.fee };
+  out.constraint.sop = withSop ? await findSop(env, withSop, out.constraint.sopQuery) : null;
+  return out;
 }
 
 export async function handleFunnel(request, env, path, user) {
