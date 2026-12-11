@@ -9,6 +9,7 @@ import { Doc } from './screens/doc.jsx';
 import { Editor, History } from './screens/editor.jsx';
 import { Ask } from './screens/ask.jsx';
 import { Settings, Activity } from './screens/settings.jsx';
+import { Clients, ClientPage, ZipPage } from './screens/clients.jsx';
 import './styles.css';
 
 function Page({ path }) {
@@ -20,6 +21,9 @@ function Page({ path }) {
   if ((m = path.match(/^\/sops\/d\/([\w-]+)\/history$/))) return <History key={m[1]} id={m[1]} />;
   if ((m = path.match(/^\/sops\/d\/([\w-]+)$/))) return <Doc key={m[1]} id={m[1]} />;
   if (path.startsWith('/ask')) return <Ask />;
+  if (path === '/clients') return <Clients />;
+  if ((m = path.match(/^\/clients\/([\w-]+)(?:\/(\w+))?$/))) return <ClientPage key={m[1]} id={m[1]} tab={m[2]} />;
+  if (path === '/zips') return <ZipPage />;
   if (path.startsWith('/activity')) return <Activity />;
   if ((m = path.match(/^\/settings(?:\/(\w+))?$/))) return <Settings tab={m[1]} />;
   return <div class="empty" style="padding:80px 0"><h2>Not found</h2><a class="btn" href="/">Go home</a></div>;
@@ -46,7 +50,7 @@ function App() {
   if (!booted) return <div style="min-height:100dvh;display:grid;place-items:center"><div class="fade"><Logo /></div></div>;
   if (r.path === '/join') return <><Join /><Toasts /></>;
   if (!user) return <>{setup ? <Setup /> : <Login />}<Toasts /></>;
-  return <><Shell><Page key={r.path.startsWith('/settings') ? '/settings' : r.path} path={r.path} /></Shell><FaceIdOffer /><Toasts /></>;
+  return <><Shell><Page key={r.path.startsWith('/settings') ? '/settings' : r.path.match(/^\/clients\/[\w-]+/)?.[0] || r.path} path={r.path} /></Shell><FaceIdOffer /><Toasts /></>;
 }
 
 render(<App />, document.getElementById('app'));

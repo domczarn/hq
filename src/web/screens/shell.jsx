@@ -6,7 +6,8 @@ const NAV = [
   { href: '/', icon: 'home', label: 'Home', match: p => p === '/' },
   { href: '/sops', icon: 'book', label: 'SOP Library', short: 'SOPs', match: p => p.startsWith('/sops') },
   { href: '/ask', icon: 'spark', label: 'Ask HQ', short: 'Ask', match: p => p.startsWith('/ask') },
-  { href: '/activity', icon: 'pulse', label: 'Activity', match: p => p.startsWith('/activity') },
+  { href: '/clients', icon: 'users', label: 'Client Hub', short: 'Clients', match: p => p.startsWith('/clients') || p === '/zips', hub: true },
+  { href: '/activity', icon: 'pulse', label: 'Activity', match: p => p.startsWith('/activity'), noTab: 'hub' },
   { href: '/settings', icon: 'settings', label: 'Settings', match: p => p.startsWith('/settings') },
 ];
 
@@ -23,6 +24,8 @@ export function SyncPill() {
 export function Shell({ children }) {
   const r = useRoute();
   const user = useStore(s => s.user);
+  const hub = ['admin', 'editor'].includes(user?.role);
+  const nav = NAV.filter(n => !n.hub || hub), tabs = nav.filter(n => !(n.noTab === 'hub' && hub));
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => { const f = () => setScrolled(scrollY > 4); addEventListener('scroll', f, { passive: true }); return () => removeEventListener('scroll', f); }, []);
   useKey(e => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k', e => { e.preventDefault(); store.set({ palette: !store.state.palette }); });
@@ -32,7 +35,7 @@ export function Shell({ children }) {
       <aside class="side">
         <Link href="/" class="brandmark" style="text-decoration:none"><Logo sm /><div><small>Booked &amp; Paid</small><strong>Headquarters</strong></div></Link>
         <nav class="nav">
-          {NAV.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.label}</Link>)}
+          {nav.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.label}</Link>)}
         </nav>
         <div class="side-foot">
           <Link href="/settings/profile" class="me"><span class="avatar">{initials(user?.name || user?.email)}</span><div><b>{user?.name || user?.email}</b><small>{user?.role}</small></div></Link>
@@ -47,7 +50,7 @@ export function Shell({ children }) {
         <main class="content">{children}</main>
       </div>
       <nav class="tabbar" aria-label="Main">
-        {NAV.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.short || n.label}</Link>)}
+        {tabs.map(n => <Link key={n.href} href={n.href} class={n.match(r.path) ? 'on' : ''}>{n.match(r.path) && <span class="pill" />}<Icon name={n.icon} />{n.short || n.label}</Link>)}
       </nav>
       <Palette />
     </div>

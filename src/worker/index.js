@@ -8,6 +8,8 @@ import { handleSops } from './sops.js';
 import { handleOrganise, organiseStep } from './organise.js';
 import { getSetting, setSetting } from './util.js';
 import { syncTick } from './sync.js';
+import { handleClients, ghlTick } from './clients.js';
+import { handleZips } from './zips.js';
 
 const SECURITY = {
   'x-content-type-options': 'nosniff',
@@ -38,6 +40,8 @@ async function api(request, env, ctx, path) {
   return (await handleUsers(request, env, path, user))
     || (await handleOrganise(request, env, path, user))
     || (await handleSearch(request, env, path, user))
+    || (await handleClients(request, env, path, user))
+    || (await handleZips(request, env, path, user))
     || (await handleSops(request, env, path, user, ctx))
     || json({ error: 'Not found' }, 404);
 }
@@ -68,6 +72,8 @@ export default {
         await syncTick(env, { docs: 12, budgetMs: 25000 });
       }
       catch (e) { console.error('sync failed', e.stack || e); }
+      try { await ghlTick(env); }
+      catch (e) { console.error('GHL sync failed', e.stack || e); }
     })());
   },
 };

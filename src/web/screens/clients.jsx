@@ -1,0 +1,558 @@
+// Client Hub: clients, onboarding, Shown-Only Billing, performance and the ZIP Radius Finder.
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { api, useStore, useAsync, Link, navigate, ago, fmtDate, Sheet, ErrorBox, toast } from '../core.jsx';
+import { Icon } from '../icons.jsx';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+
+const usd = (cents, dp = 0) => cents == null ? '–' : (cents < 0 ? '-$' : '$') + Math.abs(cents / 100).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+const usdK = n => n == null ? '–' : n >= 1e6 ? '$' + (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M' : '$' + Math.round(n / 1000) + 'k';
+const pct = (a, b) => b ? Math.round((a / b) * 100) + '%' : '–';
+const STATUS = { prospect: ['Prospect', ''], onboarding: ['Onboarding', 'warn'], active: ['Active', 'ok'], paused: ['Paused', ''], churned: ['Churned', 'bad'] };
+const today = () => new Date().toISOString().slice(0, 10);
+const monday = (d = new Date()) => { const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+const weekLabel = w => new Date(w + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+// ---------- List ----------
+export function Clients() {
+  const user = useStore(s => s.user);
+  const admin = user.role === 'admin';
+  const q = useAsync(() => api('/api/clients'), []);
+  const [adding, setAdding] = useState(false), [filter, setFilter] = useState('live');
+  const list = q.data?.clients || [];
+  const shown = list.filter(c => filter === 'all' ? true : filter === 'live' ? ['onboarding', 'active'].includes(c.status) : c.status === filter);
+  const live = list.filter(c => ['onboarding', 'active'].includes(c.status));
+  const monthShown = live.reduce((n, c) => n + (c.month?.shown || 0), 0), monthBooked = live.reduce((n, c) => n + (c.month?.booked || 0), 0);
+  return (
+    <div class="page-enter">
+      <div class="ph">
+        <div><h1>Client Hub</h1><p>Every client, their setup, billing and results in one place.</p></div>
+        <div class="actions"><Link href="/zips" class="btn"><Icon name="target" />ZIP Finder</Link><button class="btn primary" onClick={() => setAdding(true)}><Icon name="plus" />New client</button></div>
+      </div>
+      <div class="stats rise">
+        <div><b>{list.filter(c => c.status === 'active').length}<span class="of"> / 8</span></b><small>Active clients (goal 8)</small></div>
+        <div><b>{list.filter(c => c.status === 'onboarding').length}</b><small>Onboarding</small></div>
+        <div><b>{monthShown}</b><small>Shown this month · {pct(monthShown, monthBooked)} show rate</small></div>
+        {admin ? <div><b>{usd(live.reduce((n, c) => n + Math.max(0, c.owed || 0), 0))}</b><small>Fees owed to you</small></div> : <div><b>{monthBooked}</b><small>Booked this month</small></div>}
+      </div>
+      <div class="segmented filt" style="max-width:520px;margin:18px 0 12px">
+        {[['live', 'Live'], ['prospect', 'Prospects'], ['paused', 'Paused'], ['churned', 'Churned'], ['all', 'All']].map(([k, l]) => <button key={k} class={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>)}
+      </div>
+      <ErrorBox error={q.error} />
+      <div class="card rise" style="--i:1">
+        {q.loading && !q.data ? <div class="empty"><span class="spinner" /></div> : !shown.length ? (
+          <div class="empty" style="padding:44px 14px">
+            <Icon name="users" /><p style="margin:10px 0 14px">{list.length ? 'Nobody in this view.' : 'No clients yet. Add your first one to start the onboarding checklist.'}</p>
+            {!list.length && <button class="btn violet" onClick={() => setAdding(true)}><Icon name="plus" />Add a client</button>}
+          </div>
+        ) : <div class="rows">{shown.map((c, i) => (
+          <Link key={c.id} href={'/clients/' + c.id} class="row crow" style={`--i:${i}`}>
+            <span class="cav" data-s={c.status}>{c.name.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase()}</span>
+            <div class="t"><b>{c.name}</b><small>{[c.owner, [c.city, c.state].filter(Boolean).join(', '), c.zips?.length ? `${c.zips.length} ZIPs` : null].filter(Boolean).join(' · ') || 'No details yet'}</small></div>
+            <div class="cmeta hide-m">
+              {c.status === 'onboarding' ? <span class="mini"><i style={`width:${Math.round(c.tasksDone / c.tasksTotal * 100)}%`} /></span> : null}
+              {c.status === 'onboarding' ? <small>{c.tasksDone}/{c.tasksTotal} setup</small> : <small>{c.week ? `${c.week.shown || 0}/${c.week.booked || 0} shown this week` : 'No data this week'}</small>}
+              {admin && (c.owed || 0) > 0 && <span class="chip warn">{usd(c.owed)} owed</span>}
+              {c.ghl_error && <span class="chip bad">GHL error</span>}
+            </div>
+            <span class={'chip ' + STATUS[c.status][1]}>{STATUS[c.status][0]}</span>
+            <Icon name="chevR" class="chev" />
+          </Link>))}</div>}
+      </div>
+      <NewClient open={adding} onClose={() => setAdding(false)} />
+    </div>
+  );
+}
+
+function NewClient({ open, onClose }) {
+  const [f, setF] = useState({ name: '', owner: '', plan: 'intro', status: 'onboarding', start_date: today() }), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
+  const set = k => e => setF({ ...f, [k]: e.target ? e.target.value : e });
+  const go = async close => {
+    setBusy(true); setErr(null);
+    try { const { id } = await api('/api/clients', { method: 'POST', body: f }); close(); navigate('/clients/' + id + '/onboarding'); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Sheet open={open} onClose={onClose} title="New client" sub="You can add the address, GHL connection and service area after."
+      footer={close => <><button class="btn ghost" onClick={close}>Cancel</button><button class="btn primary" disabled={busy || !f.name.trim()} onClick={() => go(close)}>{busy ? <span class="spinner" /> : 'Create client'}</button></>}>
+      <ErrorBox error={err} />
+      <label class="field"><span>Business name</span><input class="input" value={f.name} onInput={set('name')} placeholder="Randall Decks & Outdoor" autoFocus /></label>
+      <label class="field"><span>Owner</span><input class="input" value={f.owner} onInput={set('owner')} placeholder="Doug Randall" /></label>
+      <div class="field"><span>Plan</span><div class="segmented">
+        <button class={f.plan === 'intro' ? 'on' : ''} onClick={() => set('plan')('intro')}>Intro: $97 x first 10, then $147</button>
+        <button class={f.plan === 'standard' ? 'on' : ''} onClick={() => set('plan')('standard')}>Standard: $147</button>
+      </div></div>
+      <div class="g2">
+        <div class="field"><span>Status</span><select class="input" value={f.status} onChange={set('status')}>{Object.entries(STATUS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></div>
+        <label class="field"><span>Start date</span><input class="input" type="date" value={f.start_date} onInput={set('start_date')} /></label>
+      </div>
+    </Sheet>
+  );
+}
+
+// ---------- Client page ----------
+export function ClientPage({ id, tab }) {
+  const user = useStore(s => s.user);
+  const admin = user.role === 'admin';
+  const q = useAsync(() => api('/api/clients/' + id), [id]);
+  const d = q.data, c = d?.client;
+  const tabs = [['overview', 'Overview'], ['onboarding', 'Onboarding'], ...(admin ? [['billing', 'Billing']] : []), ['performance', 'Performance'], ['area', 'Service area'], ['details', 'Details & GHL']];
+  const t = tabs.some(x => x[0] === tab) ? tab : 'overview';
+  const patch = async body => { try { await api('/api/clients/' + id, { method: 'PATCH', body }); q.reload(); return true; } catch (e) { toast(e.message, 'bad', 5000); return false; } };
+  if (q.error) return <div class="page-enter"><ErrorBox error={q.error} /><Link href="/clients" class="btn">Back to clients</Link></div>;
+  if (!d) return <div class="empty" style="padding:80px 0"><span class="spinner" /></div>;
+  const doneCount = Object.keys(d.done).length, total = d.tasks.reduce((n, g) => n + g.items.length, 0);
+  return (
+    <div class="page-enter">
+      <Link href="/clients" class="back"><Icon name="chevR" style="transform:rotate(180deg)" />Client Hub</Link>
+      <div class="ph">
+        <div style="display:flex;gap:14px;align-items:center;min-width:0">
+          <span class="cav lg" data-s={c.status}>{c.name.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase()}</span>
+          <div style="min-width:0"><h1 class="clip">{c.name}</h1><p>{[c.owner, [c.city, c.state].filter(Boolean).join(', '), c.plan === 'intro' ? 'Intro plan' : 'Standard plan', c.start_date ? 'since ' + fmtDate(c.start_date) : null].filter(Boolean).join(' · ')}</p></div>
+        </div>
+        <div class="actions">
+          <select class={'input statsel s-' + c.status} value={c.status} onChange={e => patch({ status: e.target.value })} aria-label="Status">{Object.entries(STATUS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select>
+        </div>
+      </div>
+      <nav class="tabs">{tabs.map(([k, l]) => <Link key={k} href={`/clients/${id}/${k}`} class={t === k ? 'on' : ''}>{t === k && <span class="pill" />}{l}{k === 'onboarding' && doneCount < total ? <span class="tcount">{doneCount}/{total}</span> : null}</Link>)}</nav>
+      {t === 'overview' && <Overview d={d} admin={admin} id={id} reload={q.reload} />}
+      {t === 'onboarding' && <Onboarding d={d} id={id} reload={q.reload} />}
+      {t === 'billing' && admin && <Billing d={d} id={id} reload={q.reload} />}
+      {t === 'performance' && <Performance d={d} id={id} reload={q.reload} />}
+      {t === 'area' && <div class="rise"><ZipFinder client={c} onSaved={q.reload} /></div>}
+      {t === 'details' && <Details d={d} admin={admin} id={id} patch={patch} reload={q.reload} />}
+    </div>
+  );
+}
+
+function sumWeeks(metrics, n) {
+  const rows = metrics.slice(0, n);
+  const s = k => rows.reduce((a, r) => a + (r[k] || 0), 0);
+  return { leads: s('leads'), booked: s('booked'), shown: s('shown'), no_shows: s('no_shows'), ad_spend: s('ad_spend'), jobs_won: s('jobs_won'), revenue: s('revenue'), hasSpend: rows.some(r => r.ad_spend != null) };
+}
+
+function Overview({ d, admin, id, reload }) {
+  const c = d.client, m4 = sumWeeks(d.metrics, 4);
+  const next = d.tasks.flatMap(g => g.items).filter(([k]) => !d.done[k]).slice(0, 4);
+  const [syncing, setSyncing] = useState(false);
+  const sync = async () => { setSyncing(true); try { const r = await api(`/api/clients/${id}/ghl/sync`, { method: 'POST', body: {} }); toast(`Pulled ${r.events} appointments from GHL`); reload(); } catch (e) { toast(e.message, 'bad', 6000); } setSyncing(false); };
+  return (
+    <div class="setgrid wide">
+      <div class="stats rise" style="margin:0">
+        <div><b>{m4.shown}</b><small>Shown, last 4 weeks</small></div>
+        <div><b>{pct(m4.shown, m4.booked)}</b><small>Show rate ({m4.booked} booked)</small></div>
+        <div><b>{m4.hasSpend && m4.shown ? usd(Math.round(m4.ad_spend / m4.shown)) : '–'}</b><small>Ad cost per shown appt</small></div>
+        {admin ? <div><b>{usd(d.balance.floatLeft)}</b><small>Ad float left{c.float_monthly ? ` of ${usd(c.float_monthly)}/mo` : ''}</small></div> : <div><b>{m4.leads || '–'}</b><small>Leads, last 4 weeks</small></div>}
+      </div>
+      <div class="two">
+        <section class="setcard rise" style="--i:1">
+          <h2>Next setup steps</h2>
+          {next.length ? <><p>{Object.keys(d.done).length} of {d.tasks.reduce((n, g) => n + g.items.length, 0)} done.</p>
+            <div class="list">{next.map(([k, l]) => <Link key={k} href={`/clients/${id}/onboarding`} class="li link"><span class="tick" /><div class="t"><b>{l}</b></div><Icon name="chevR" class="chev" /></Link>)}</div></>
+            : <p style="margin:0">Setup complete. Every onboarding step is done.</p>}
+        </section>
+        <section class="setcard rise" style="--i:2">
+          <h2>GoHighLevel</h2>
+          {c.ghl_connected ? <>
+            <p>{c.ghl_error ? <span class="chip bad">Last sync failed</span> : <span class="chip ok">Connected</span>} {c.ghl_synced_at ? `Synced ${ago(c.ghl_synced_at)}` : 'Not synced yet'}. Appointments sync every 30 minutes{c.ghl_autobill && admin ? ' and bill automatically' : ''}.</p>
+            {c.ghl_error && <div class="error-box">{c.ghl_error}</div>}
+            <div class="upnext"><b>{d.upcoming.count}</b><span>upcoming appointment{d.upcoming.count === 1 ? '' : 's'}{d.upcoming.next ? <> · next {new Date(d.upcoming.next).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</> : null}</span></div>
+            <button class="btn" onClick={sync} disabled={syncing}>{syncing ? <span class="spinner" /> : <><Icon name="refresh" />Sync now</>}</button>
+          </> : <><p>Connect the client's sub-account to pull appointments, show-ups and leads automatically.</p><Link href={`/clients/${id}/details`} class="btn violet"><Icon name="link" />Connect GHL</Link></>}
+        </section>
+        <section class="setcard rise" style="--i:3">
+          <h2>Service area</h2>
+          {c.zips.length ? <><p>{c.zips.length} ZIP codes within {c.radius_miles || 30} miles of {c.area_center?.label || 'the base'}.</p><div class="ziplist">{c.zips.slice(0, 24).map(z => <span key={z} class="chip code">{z}</span>)}{c.zips.length > 24 && <span class="chip">+{c.zips.length - 24}</span>}</div>
+            <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap"><button class="btn" onClick={() => { navigator.clipboard.writeText(c.zips.join('\n')); toast(`${c.zips.length} ZIPs copied for Meta`); }}><Icon name="copy" />Copy for Meta</button><Link href={`/clients/${id}/area`} class="btn ghost">Edit</Link></div></>
+            : <><p>No ZIPs saved yet. Build The 30-Mile Lock from their address.</p><Link href={`/clients/${id}/area`} class="btn violet"><Icon name="target" />Find ZIPs</Link></>}
+        </section>
+        <section class="setcard rise" style="--i:4">
+          <h2>Contact</h2>
+          <div class="kv">
+            {[['Owner', c.owner], ['Phone', c.phone && <a href={'tel:' + c.phone}>{c.phone}</a>], ['Email', c.email && <a href={'mailto:' + c.email}>{c.email}</a>], ['Website', c.website && <a href={/^https?:/.test(c.website) ? c.website : 'https://' + c.website} target="_blank" rel="noopener noreferrer">{c.website.replace(/^https?:\/\//, '')}</a>], ['Address', [c.address, c.city, c.state, c.zip].filter(Boolean).join(', ')]]
+              .map(([k, v]) => <div key={k}><span>{k}</span><b>{v || <em>Not set</em>}</b></div>)}
+          </div>
+          {c.notes && <p class="notes">{c.notes}</p>}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Onboarding({ d, id, reload }) {
+  const [done, setDone] = useState(d.done);
+  useEffect(() => setDone(d.done), [d]);
+  const total = d.tasks.reduce((n, g) => n + g.items.length, 0), n = Object.keys(done).length;
+  const toggle = async k => {
+    const on = !done[k];
+    const next = { ...done }; if (on) next[k] = { at: Date.now(), by: 'You' }; else delete next[k];
+    setDone(next);
+    try { const r = await api(`/api/clients/${id}/tasks`, { method: 'POST', body: { key: k, done: on } }); if (r.done === r.total) { toast('Onboarding complete. Client marked active.'); reload(); } }
+    catch (e) { toast(e.message, 'bad'); setDone(done); }
+  };
+  return (
+    <div class="setgrid">
+      <section class="setcard rise">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><h2>Onboarding</h2><b class="mono">{n}/{total}</b></div>
+        <div class="progress"><i style={`width:${n / total * 100}%`} /></div>
+        <p style="margin:0">Tick each step as it's done. When everything is ticked the client moves to Active.</p>
+      </section>
+      {d.tasks.map((g, gi) => (
+        <section key={g.group} class="setcard rise" style={`--i:${gi + 1}`}>
+          <h2>{g.group}</h2>
+          <div class="list" style="margin-top:12px">{g.items.map(([k, l]) => (
+            <button key={k} class={'li task' + (done[k] ? ' on' : '')} onClick={() => toggle(k)}>
+              <span class="tick">{done[k] && <Icon name="check" />}</span>
+              <div class="t"><b>{l}</b>{done[k] && <small>Done {ago(done[k].at)}{done[k].by ? ' by ' + done[k].by : ''}</small>}</div>
+            </button>))}
+          </div>
+        </section>))}
+    </div>
+  );
+}
+
+const KIND_SIGN = { float_paid: 1, ad_spend: -1, fee: 1, credit: -1, payment: -1, adjust: 1 };
+function Billing({ d, id, reload }) {
+  const b = d.balance, c = d.client;
+  const [add, setAdd] = useState(null);
+  const del = async e => { if (!confirm('Delete this entry?')) return; await api(`/api/clients/${id}/ledger/${e.id}`, { method: 'DELETE' }); reload(); };
+  return (
+    <div class="setgrid wide">
+      <div class="stats rise" style="margin:0">
+        <div><b class={b.owed > 0 ? 'amber' : ''}>{usd(b.owed)}</b><small>Fees owed to you</small></div>
+        <div><b>{usd(b.floatLeft)}</b><small>Ad float left</small></div>
+        <div><b>{b.charged}</b><small>Appointments charged</small></div>
+        <div><b>{usd(d.nextFee)}</b><small>Next appointment fee{c.plan === 'intro' && b.charged < 10 ? ` (${10 - b.charged} intro left)` : ''}</small></div>
+      </div>
+      <section class="setcard rise" style="--i:1">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start">
+          <div><h2>Ledger</h2><p style="margin:0 0 14px">Shown-Only Billing: a fee is added once each appointment time passes, and credited back if it's marked no-show or cancelled. {c.ghl_connected && c.ghl_autobill ? 'GHL adds these automatically.' : 'Connect GHL to add these automatically.'}</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" onClick={() => setAdd('fee')}><Icon name="plus" />Fee</button>
+            <button class="btn" onClick={() => setAdd('payment')}><Icon name="card" />Payment</button>
+            <button class="btn" onClick={() => setAdd('float_paid')}><Icon name="plus" />Float</button>
+            <button class="btn ghost" onClick={() => setAdd('ad_spend')}>Ad spend</button>
+          </div>
+        </div>
+        {!d.ledger.length ? <div class="empty">No entries yet.</div> : <div class="ledger">{d.ledger.map(e => (
+          <div key={e.id} class="lrow">
+            <span class={'dot k-' + e.kind} />
+            <div class="t"><b>{d.kinds[e.kind]}</b><small>{fmtDate(e.at)}{e.note ? ' · ' + e.note : ''}{e.source === 'ghl' ? ' · from GHL' : e.by_name ? ' · ' + e.by_name : ''}</small></div>
+            <b class={'amt ' + (KIND_SIGN[e.kind] < 0 ? 'neg' : '')}>{KIND_SIGN[e.kind] < 0 ? '−' : '+'}{usd(Math.abs(e.amount), 2)}</b>
+            <button class="btn ghost icon sm" aria-label="Delete" onClick={() => del(e)}><Icon name="trash" /></button>
+          </div>))}</div>}
+      </section>
+      {add && <LedgerSheet kind={add} kinds={d.kinds} nextFee={d.nextFee} id={id} onClose={() => setAdd(null)} onDone={reload} />}
+    </div>
+  );
+}
+
+function LedgerSheet({ kind: k0, kinds, nextFee, id, onClose, onDone }) {
+  const [kind, setKind] = useState(k0), [amount, setAmount] = useState(k0 === 'fee' ? String(nextFee / 100) : ''), [date, setDate] = useState(today()), [note, setNote] = useState(''), [err, setErr] = useState(null);
+  const go = async close => { setErr(null); try { await api(`/api/clients/${id}/ledger`, { method: 'POST', body: { kind, amount, date, note } }); close(); onDone(); } catch (e) { setErr(e); } };
+  return (
+    <Sheet open onClose={onClose} title="Add to ledger" footer={close => <><button class="btn ghost" onClick={close}>Cancel</button><button class="btn primary" onClick={() => go(close)}>Add</button></>}>
+      <ErrorBox error={err} />
+      <div class="field"><span>Type</span><select class="input" value={kind} onChange={e => { setKind(e.target.value); if (e.target.value === 'fee') setAmount(String(nextFee / 100)); }}>{Object.entries(kinds).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+      <div class="g2">
+        <label class="field"><span>Amount (USD)</span><input class="input" inputMode="decimal" value={amount} onInput={e => setAmount(e.target.value.replace(/[^\d.-]/g, ''))} placeholder="147" /></label>
+        <label class="field"><span>Date</span><input class="input" type="date" value={date} onInput={e => setDate(e.target.value)} /></label>
+      </div>
+      <label class="field"><span>Note</span><input class="input" value={note} onInput={e => setNote(e.target.value)} placeholder="Optional" /></label>
+    </Sheet>
+  );
+}
+
+function Performance({ d, id, reload }) {
+  const [edit, setEdit] = useState(null);
+  const weeks = useMemo(() => {
+    const have = new Map(d.metrics.map(m => [m.week, m]));
+    const out = []; const start = new Date(monday() + 'T12:00:00Z');
+    for (let i = 0; i < 12; i++) { const w = new Date(start - i * 7 * 86400000).toISOString().slice(0, 10); out.push(have.get(w) || { week: w }); }
+    return out;
+  }, [d.metrics]);
+  const max = Math.max(4, ...weeks.map(w => w.booked || 0));
+  const all = sumWeeks(d.metrics, 26);
+  return (
+    <div class="setgrid wide">
+      <section class="setcard rise">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap"><div><h2>Booked vs shown</h2><p>Last 12 weeks. {d.client.ghl_connected ? 'Appointments come from GHL. Add ad spend, jobs won and revenue yourself.' : 'Enter numbers per week, or connect GHL to fill them in.'}</p></div>
+          <div class="legend"><span><i class="lb" />Booked</span><span><i class="ls" />Shown</span></div></div>
+        <div class="chart" role="img" aria-label="Booked and shown appointments per week">
+          {weeks.slice().reverse().map(w => (
+            <button key={w.week} class="col" onClick={() => setEdit(w)} title={`Week of ${weekLabel(w.week)}: ${w.booked || 0} booked, ${w.shown || 0} shown`}>
+              <div class="bars"><i class="lb" style={`height:${(w.booked || 0) / max * 100}%`} /><i class="ls" style={`height:${(w.shown || 0) / max * 100}%`} /></div>
+              <small>{weekLabel(w.week)}</small>
+            </button>))}
+        </div>
+      </section>
+      <section class="setcard rise" style="--i:1">
+        <h2>All time (last 26 weeks)</h2>
+        <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr))">
+          <div><b>{all.leads || '–'}</b><small>Leads</small></div>
+          <div><b>{all.booked}</b><small>Booked</small></div>
+          <div><b>{all.shown}</b><small>Shown · {pct(all.shown, all.booked)}</small></div>
+          <div><b>{all.jobs_won || '–'}</b><small>Jobs won · {pct(all.jobs_won, all.shown)}</small></div>
+          <div><b>{all.revenue ? usd(all.revenue) : '–'}</b><small>Client revenue{all.revenue && all.ad_spend ? ` · ${(all.revenue / all.ad_spend).toFixed(1)}x ROAS` : ''}</small></div>
+        </div>
+      </section>
+      <section class="setcard rise" style="--i:2">
+        <h2>Weekly numbers</h2><p>Tap a week to edit it.</p>
+        <div class="wtable">
+          <div class="wh"><span>Week</span><span>Leads</span><span>Booked</span><span>Shown</span><span>No-shows</span><span>Spend</span><span>Jobs</span></div>
+          {weeks.map(w => <button key={w.week} class="wr" onClick={() => setEdit(w)}><span>{weekLabel(w.week)}</span><span>{w.leads ?? '–'}</span><span>{w.booked ?? '–'}</span><span>{w.shown ?? '–'}</span><span>{w.no_shows ?? '–'}</span><span>{w.ad_spend != null ? usd(w.ad_spend) : '–'}</span><span>{w.jobs_won ?? '–'}</span></button>)}
+        </div>
+      </section>
+      {edit && <WeekSheet w={edit} id={id} onClose={() => setEdit(null)} onDone={reload} />}
+    </div>
+  );
+}
+
+function WeekSheet({ w, id, onClose, onDone }) {
+  const keys = [['leads', 'Leads'], ['booked', 'Booked'], ['shown', 'Shown'], ['no_shows', 'No-shows'], ['cancelled', 'Cancelled'], ['ad_spend', 'Ad spend ($)'], ['jobs_won', 'Jobs won'], ['revenue', 'Revenue from jobs ($)']];
+  const [f, setF] = useState(Object.fromEntries(keys.map(([k]) => [k, w[k] == null ? '' : ['ad_spend', 'revenue'].includes(k) ? String(w[k] / 100) : String(w[k])])));
+  const go = async close => { try { await api(`/api/clients/${id}/metrics`, { method: 'PUT', body: { week: w.week, ...f } }); close(); onDone(); } catch (e) { toast(e.message, 'bad'); } };
+  return (
+    <Sheet open onClose={onClose} title={`Week of ${weekLabel(w.week)}`} sub="GHL overwrites booked, shown, no-shows and cancelled on its next sync if it's connected."
+      footer={close => <><button class="btn ghost" onClick={close}>Cancel</button><button class="btn primary" onClick={() => go(close)}>Save</button></>}>
+      <div class="g2">{keys.map(([k, l]) => <label key={k} class="field"><span>{l}</span><input class="input" inputMode="decimal" value={f[k]} onInput={e => setF({ ...f, [k]: e.target.value.replace(/[^\d.]/g, '') })} /></label>)}</div>
+    </Sheet>
+  );
+}
+
+function Details({ d, admin, id, patch, reload }) {
+  const c = d.client;
+  const pick = ['name', 'owner', 'email', 'phone', 'website', 'address', 'city', 'state', 'zip', 'plan', 'start_date', 'notes', 'ghl_location_id', 'ghl_calendar_id'];
+  const [f, setF] = useState(() => ({ ...Object.fromEntries(pick.map(k => [k, c[k] ?? ''])), float_monthly: c.float_monthly != null ? String(c.float_monthly / 100) : '' }));
+  const [token, setToken] = useState(''), [busy, setBusy] = useState(false), [syncing, setSyncing] = useState(false);
+  const set = k => e => setF({ ...f, [k]: e.target.value });
+  const save = async () => { setBusy(true); if (await patch({ ...f, ...(admin ? {} : { float_monthly: undefined }) })) toast('Saved'); setBusy(false); };
+  const connect = async () => {
+    setSyncing(true);
+    const ok = await patch({ ghl_location_id: f.ghl_location_id, ghl_calendar_id: f.ghl_calendar_id, ...(token ? { ghl_token: token } : {}) });
+    if (ok) { setToken(''); try { const r = await api(`/api/clients/${id}/ghl/sync`, { method: 'POST', body: {} }); toast(`Connected. Pulled ${r.events} appointments.`); } catch (e) { toast(e.message, 'bad', 7000); } reload(); }
+    setSyncing(false);
+  };
+  const remove = async () => { if (!confirm(`Delete ${c.name} and all their billing and performance data? This can't be undone.`)) return; await api('/api/clients/' + id, { method: 'DELETE' }); navigate('/clients'); };
+  return (
+    <div class="setgrid">
+      <section class="setcard rise">
+        <h2>Business</h2><p>Used across HQ and for the service-area search.</p>
+        <div class="g2">
+          <label class="field"><span>Business name</span><input class="input" value={f.name} onInput={set('name')} /></label>
+          <label class="field"><span>Owner</span><input class="input" value={f.owner} onInput={set('owner')} /></label>
+          <label class="field"><span>Phone</span><input class="input" type="tel" value={f.phone} onInput={set('phone')} /></label>
+          <label class="field"><span>Email</span><input class="input" type="email" value={f.email} onInput={set('email')} /></label>
+        </div>
+        <label class="field"><span>Website</span><input class="input" value={f.website} onInput={set('website')} /></label>
+        <label class="field"><span>Street address</span><input class="input" value={f.address} onInput={set('address')} placeholder="1234 Oak St" /></label>
+        <div class="g3">
+          <label class="field"><span>City</span><input class="input" value={f.city} onInput={set('city')} /></label>
+          <label class="field"><span>State</span><input class="input" value={f.state} onInput={set('state')} maxLength={2} placeholder="NC" style="text-transform:uppercase" /></label>
+          <label class="field"><span>ZIP</span><input class="input" value={f.zip} onInput={set('zip')} inputMode="numeric" maxLength={5} /></label>
+        </div>
+        <div class="g2">
+          <div class="field"><span>Plan</span><select class="input" value={f.plan} onChange={set('plan')}><option value="intro">Intro: $97 first 10, then $147</option><option value="standard">Standard: $147</option></select></div>
+          <label class="field"><span>Start date</span><input class="input" type="date" value={f.start_date} onInput={set('start_date')} /><small>Only appointments from this date are billed.</small></label>
+        </div>
+        {admin && <label class="field"><span>Monthly ad float (USD)</span><input class="input" inputMode="decimal" value={f.float_monthly} onInput={e => setF({ ...f, float_monthly: e.target.value.replace(/[^\d.]/g, '') })} placeholder="1500" /></label>}
+        <label class="field"><span>Notes</span><textarea class="input" rows={4} style="height:auto;padding:12px 14px" value={f.notes} onInput={set('notes')} /></label>
+        <button class="btn primary" onClick={save} disabled={busy}>{busy ? <span class="spinner" /> : 'Save details'}</button>
+      </section>
+      <section class="setcard rise" style="--i:1">
+        <h2>GoHighLevel connection</h2>
+        <p>{c.ghl_connected ? <><span class="chip ok">Connected</span> {c.ghl_synced_at ? `Last synced ${ago(c.ghl_synced_at)}.` : ''}</> : 'Pulls appointments and show-ups from the client\'s sub-account every 30 minutes.'}</p>
+        {c.ghl_error && <div class="error-box">{c.ghl_error}</div>}
+        <ol class="how">
+          <li>In GHL, switch to the client's sub-account → <b>Settings</b> → <b>Private Integrations</b> → <b>Create new integration</b></li>
+          <li>Name it <b>Booked &amp; Paid HQ</b>, tick <b>View Calendars</b>, <b>View Calendar Events</b> and <b>View Contacts</b> → <b>Create</b> → copy the token</li>
+          <li>Location ID: <b>Settings</b> → <b>Business Profile</b> → copy <b>Location ID</b> (it's also the code after <b>/location/</b> in the browser address bar)</li>
+        </ol>
+        <label class="field"><span>Location ID</span><input class="input mono" value={f.ghl_location_id} onInput={set('ghl_location_id')} placeholder="e.g. ve9EPM428h8vShlRW1KT" /></label>
+        {admin && <label class="field"><span>Private Integration token</span><input class="input mono" type="password" autocomplete="off" value={token} onInput={e => setToken(e.target.value)} placeholder={c.ghl_connected ? 'Saved. Paste a new one to replace it.' : 'pit-…'} /><small>Stored encrypted. Never shown again.</small></label>}
+        <label class="field"><span>Calendar IDs (optional)</span><input class="input mono" value={f.ghl_calendar_id} onInput={set('ghl_calendar_id')} placeholder="Leave blank to use every calendar" /></label>
+        {admin && <label class="check" style="margin-bottom:16px"><input type="checkbox" checked={!!c.ghl_autobill} onChange={e => patch({ ghl_autobill: e.target.checked })} />Bill appointments automatically (Shown-Only Billing)</label>}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn violet" onClick={connect} disabled={syncing || !f.ghl_location_id || (!c.ghl_connected && !token)}>{syncing ? <span class="spinner" /> : <><Icon name="link" />{c.ghl_connected ? 'Save and sync' : 'Connect and sync'}</>}</button>
+          {admin && c.ghl_connected && <button class="btn ghost" onClick={() => patch({ ghl_token: null }).then(ok => ok && toast('Disconnected'))}>Disconnect</button>}
+        </div>
+      </section>
+      {admin && <section class="setcard rise" style="--i:2"><h2>Delete client</h2><p>Removes the client with their billing, performance and setup history.</p><button class="btn danger" onClick={remove}><Icon name="trash" />Delete {c.name}</button></section>}
+    </div>
+  );
+}
+
+// ---------- ZIP Radius Finder ----------
+export function ZipPage() {
+  return (
+    <div class="page-enter">
+      <Link href="/clients" class="back"><Icon name="chevR" style="transform:rotate(180deg)" />Client Hub</Link>
+      <div class="ph"><div><h1>ZIP Finder</h1><p>Every ZIP inside a radius, ranked by how likely the homeowners are to pay for a deck.</p></div></div>
+      <ZipFinder />
+    </div>
+  );
+}
+
+const scoreColor = s => s == null ? '#52525b' : s >= 70 ? '#6ee7b7' : s >= 45 ? '#fbbf24' : '#fb7185';
+
+function ZipLoader({ status, onDone }) {
+  const user = useStore(s => s.user);
+  const [st, setSt] = useState(status.load), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true); setErr(null);
+    try {
+      let s = await api('/api/zips/load', { method: 'POST', body: { restart: !st || !!st.done } }); setSt(s);
+      while (!s.done) { s = await api('/api/zips/load', { method: 'POST', body: {} }); setSt(s); }
+      toast(`${s.total.toLocaleString()} ZIP codes loaded`); onDone();
+    } catch (e) { setErr(e); }
+    setBusy(false);
+  };
+  return (
+    <section class="setcard rise">
+      <h2>Load the US ZIP data</h2>
+      <p>One-time download from the US Census: every ZIP's location, median household income, median home value and homeownership rate. Takes about a minute.</p>
+      {!status.keySet && <>
+        <div class="error-box" style="margin-bottom:14px">Needs a free Census API key first.</div>
+        <ol class="how">
+          <li>Go to <b>api.census.gov/data/key_signup.html</b> → enter <b>Booked &amp; Paid</b> and your email → <b>Request Key</b> → open the email and click the activation link</li>
+          <li>Cloudflare → <b>Workers &amp; Pages</b> → <b>hq</b> → <b>Settings</b> → <b>Variables and Secrets</b> → <b>Add</b></li>
+          <li>Type <b>Secret</b>, name <b>CENSUS_API_KEY</b>, paste the key → <b>Deploy</b></li>
+          <li>Come back here and refresh</li>
+        </ol>
+      </>}
+      <ErrorBox error={err} />
+      {st && !st.done && st.total ? <div class="progress"><i style={`width:${st.offset / st.total * 100}%`} /></div> : null}
+      {user.role === 'admin' ? <button class="btn violet" onClick={run} disabled={busy || !status.keySet}>{busy ? <><span class="spinner" />{st?.total ? `Loading ${st.offset.toLocaleString()} / ${st.total.toLocaleString()}` : 'Downloading from the Census…'}</> : <><Icon name="drive" />Load ZIP data</>}</button> : <p class="muted">Ask an admin to load it.</p>}
+    </section>
+  );
+}
+
+export function ZipFinder({ client, onSaved }) {
+  const status = useAsync(() => api('/api/zips/status'), []);
+  const clientsQ = useAsync(() => client ? Promise.resolve(null) : api('/api/clients'), [client?.id]);
+  const defaultQuery = client ? ([client.address, client.city, client.state].filter(Boolean).join(', ') + (client.zip ? ' ' + client.zip : '')).trim() || client.zip || '' : '';
+  const [query, setQuery] = useState(client?.area_center?.label && !defaultQuery ? client.area_center.label : defaultQuery);
+  const [miles, setMiles] = useState(client?.radius_miles || 30);
+  const [res, setRes] = useState(null), [sel, setSel] = useState(() => new Set(client?.zips || [])), [busy, setBusy] = useState(false), [err, setErr] = useState(null);
+  const [target, setTarget] = useState(client?.id || ''), [saving, setSaving] = useState(false), [topN, setTopN] = useState('saved');
+  const mapEl = useRef(), map = useRef(), layer = useRef();
+
+  const search = async (e, opts = {}) => {
+    e?.preventDefault(); setBusy(true); setErr(null);
+    try {
+      const r = await api('/api/zips/search', { method: 'POST', body: { query, miles, ...opts } });
+      setRes(r);
+      if (!opts.keepSel) { const scored = r.zips.filter(z => z.score != null); setSel(new Set(scored.filter(z => z.score >= 50).map(z => z.zip))); setTopN('50'); }
+    } catch (x) { setErr(x); }
+    setBusy(false);
+  };
+  // A client with saved ZIPs opens on their saved area.
+  useEffect(() => {
+    if (status.data?.count && client?.zips?.length && client.area_center) {
+      setQuery(client.area_center.label);
+      search(null, { lat: client.area_center.lat, lng: client.area_center.lng, label: client.area_center.label, keepSel: true });
+    }
+  }, [status.data?.count]);
+
+  useEffect(() => {
+    if (!res || !mapEl.current) return;
+    if (!map.current) {
+      map.current = L.map(mapEl.current, { zoomControl: true, attributionControl: true, scrollWheelZoom: false, preferCanvas: true }).setView([res.center.lat, res.center.lng], 9);
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 18, attribution: '&copy; OpenStreetMap &copy; CARTO' }).addTo(map.current);
+      map.current.on('focus', () => map.current.scrollWheelZoom.enable());
+      map.current.on('blur', () => map.current.scrollWheelZoom.disable());
+    }
+    layer.current?.remove();
+    const g = L.layerGroup().addTo(map.current);
+    L.circle([res.center.lat, res.center.lng], { radius: res.miles * 1609.34, color: '#a78bfa', weight: 1.5, fillColor: '#a78bfa', fillOpacity: .05, dashArray: '4 6', interactive: false }).addTo(g);
+    L.circleMarker([res.center.lat, res.center.lng], { radius: 6, color: '#fff', weight: 2, fillColor: '#a78bfa', fillOpacity: 1 }).addTo(g).bindTooltip(res.center.label);
+    for (const z of res.zips) {
+      const on = sel.has(z.zip);
+      L.circleMarker([z.lat, z.lng], { radius: on ? 8 : 5, color: scoreColor(z.score), weight: on ? 2 : 1, fillColor: scoreColor(z.score), fillOpacity: on ? .55 : .12, opacity: on ? 1 : .55 })
+        .addTo(g).bindTooltip(`<b>${z.zip}</b> · score ${z.score ?? 'n/a'}<br>${usdK(z.home_value)} home · ${usdK(z.income)} income · ${z.owner_pct ?? '–'}% own`, { direction: 'top' })
+        .on('click', () => toggle(z.zip));
+    }
+    layer.current = g;
+    if (map.current._hqFit !== res) { map.current.fitBounds(L.latLng(res.center.lat, res.center.lng).toBounds(res.miles * 1609.34 * 2), { padding: [10, 10], animate: false }); map.current._hqFit = res; }
+    setTimeout(() => map.current?.invalidateSize(), 50);
+  }, [res, sel]);
+  useEffect(() => () => { map.current?.remove(); map.current = null; }, []);
+
+  const toggle = zip => setSel(s => { const n = new Set(s); n.has(zip) ? n.delete(zip) : n.add(zip); return n; });
+  const pickTop = v => {
+    setTopN(v); if (!res) return;
+    const scored = res.zips.filter(z => z.score != null);
+    setSel(new Set((v === 'all' ? res.zips : v === '50' ? scored.filter(z => z.score >= 50) : scored.slice(0, Number(v))).map(z => z.zip)));
+  };
+  const picked = res ? res.zips.filter(z => sel.has(z.zip)) : [];
+  const copy = () => { navigator.clipboard.writeText(picked.map(z => z.zip).join('\n')); toast(`${picked.length} ZIPs copied. Paste into Meta → Locations → Add locations in bulk.`, 'ok', 5000); };
+  const csv = () => {
+    const head = 'zip,score,miles,median_home_value,median_household_income,homeownership_pct,population,selected';
+    const rows = res.zips.map(z => [z.zip, z.score ?? '', z.dist, z.home_value ?? '', z.income ?? '', z.owner_pct ?? '', z.pop ?? '', sel.has(z.zip) ? 'yes' : 'no'].join(','));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([head + '\n' + rows.join('\n')], { type: 'text/csv' }));
+    a.download = `zips-${(client?.name || res.center.label).replace(/[^\w]+/g, '-').slice(0, 40)}-${res.miles}mi.csv`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const save = async () => {
+    if (!target) return toast('Pick a client first', 'bad');
+    setSaving(true);
+    try {
+      await api('/api/clients/' + target, { method: 'PATCH', body: { zips: picked.map(z => z.zip), radius_miles: res.miles, area_center: res.center } });
+      toast(`${picked.length} ZIPs saved to ${client?.name || clientsQ.data?.clients.find(c => c.id === target)?.name}`); onSaved?.();
+    } catch (e) { toast(e.message, 'bad'); }
+    setSaving(false);
+  };
+
+  if (status.loading && !status.data) return <div class="empty"><span class="spinner" /></div>;
+  if (status.data && !status.data.count) return <ZipLoader status={status.data} onDone={status.reload} />;
+  const avg = k => { const v = picked.map(z => z[k]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  return (
+    <div class="zipf">
+      <form class="zipbar setcard" onSubmit={search}>
+        <label class="field grow"><span>Business address, city or ZIP</span><input class="input" value={query} onInput={e => setQuery(e.target.value)} placeholder="1234 Oak St, Charlotte, NC or 28202" /></label>
+        <label class="field mi"><span>Radius: <b>{miles} miles</b></span><input type="range" min="5" max="60" step="5" value={miles} onInput={e => setMiles(Number(e.target.value))} /></label>
+        <button class="btn violet lg" disabled={busy || !query.trim()}>{busy ? <span class="spinner" /> : <><Icon name="target" />Find ZIPs</>}</button>
+      </form>
+      <ErrorBox error={err} />
+      {res && <>
+        <div class="zipgrid">
+          <div class="mapwrap rise"><div ref={mapEl} class="map" /><div class="mapkey"><span><i style="background:#6ee7b7" />70+</span><span><i style="background:#fbbf24" />45 to 69</span><span><i style="background:#fb7185" />Under 45</span><span><i style="background:#52525b" />No data</span></div></div>
+          <div class="ziplist-wrap rise" style="--i:1">
+            <div class="ziphead">
+              <div><b>{picked.length}</b> of {res.zips.length} ZIPs selected</div>
+              <select class="input sm" value={topN} onChange={e => pickTop(e.target.value)} aria-label="Select">
+                {topN === 'saved' && <option value="saved">Saved selection</option>}
+                <option value="50">Score 50+</option><option value="10">Top 10</option><option value="25">Top 25</option><option value="all">All in radius</option>
+              </select>
+            </div>
+            <div class="ziprows">{res.zips.map(z => (
+              <label key={z.zip} class={'zr' + (sel.has(z.zip) ? ' on' : '') + (z.score == null ? ' nodata' : '')}>
+                <input type="checkbox" checked={sel.has(z.zip)} onChange={() => toggle(z.zip)} />
+                <span class="sc" style={`--c:${scoreColor(z.score)}`}>{z.score ?? '–'}</span>
+                <span class="zc mono">{z.zip}</span>
+                <span class="zd">{usdK(z.home_value)}<small>home</small></span>
+                <span class="zd">{usdK(z.income)}<small>income</small></span>
+                <span class="zd hide-xs">{z.owner_pct != null ? Math.round(z.owner_pct) + '%' : '–'}<small>own</small></span>
+                <span class="zd dim">{z.dist}<small>mi</small></span>
+              </label>))}</div>
+          </div>
+        </div>
+        <div class="zipout setcard rise" style="--i:2">
+          <div class="zsum">
+            <div><b>{picked.length}</b><small>ZIPs</small></div>
+            <div><b>{usdK(avg('home_value'))}</b><small>Avg home value</small></div>
+            <div><b>{usdK(avg('income'))}</b><small>Avg income</small></div>
+            <div><b>{picked.reduce((n, z) => n + (z.households || 0), 0).toLocaleString()}</b><small>Households</small></div>
+          </div>
+          <div class="zact">
+            <button class="btn primary" onClick={copy} disabled={!picked.length}><Icon name="copy" />Copy for Meta</button>
+            <button class="btn" onClick={csv}><Icon name="down" />CSV</button>
+            {!client && <select class="input" style="height:40px;width:auto;min-width:160px" value={target} onChange={e => setTarget(e.target.value)} aria-label="Client"><option value="">Save to client…</option>{clientsQ.data?.clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+            <button class="btn violet" onClick={save} disabled={saving || !picked.length || !target}>{saving ? <span class="spinner" /> : <><Icon name="check" />{client ? 'Save as service area' : 'Save'}</>}</button>
+          </div>
+          <p class="fine">Score 0 to 100 against the other ZIPs in this radius: 40% median home value, 35% household income, 25% homeownership. ZIPs under 300 people are left unscored. Census ACS {status.data?.load?.acsYear ? `${status.data.load.acsYear - 4}–${status.data.load.acsYear}` : '5-year'} estimates.</p>
+        </div>
+      </>}
+    </div>
+  );
+}

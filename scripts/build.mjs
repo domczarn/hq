@@ -9,7 +9,7 @@ mkdirSync('dist/fonts', { recursive: true });
 await build({
   entryPoints: ['src/web/main.jsx'], bundle: true, minify: true, sourcemap: false, format: 'esm', target: ['es2022', 'safari16'],
   outfile: 'dist/app.js', jsx: 'automatic', jsxImportSource: 'preact', legalComments: 'none',
-  external: ['/fonts/*'], logLevel: 'warning',
+  external: ['/fonts/*'], logLevel: 'warning', loader: { '.png': 'dataurl', '.svg': 'dataurl' },
 });
 
 const v = createHash('sha256').update(readFileSync('dist/app.js')).update(readFileSync('dist/app.css')).digest('hex').slice(0, 10);

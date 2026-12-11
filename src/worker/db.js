@@ -36,6 +36,24 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tiles (id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT, url TEXT, icon TEXT, color TEXT,
      sort INTEGER, roles TEXT, internal INTEGER NOT NULL DEFAULT 0, status TEXT)`,
   `CREATE TABLE IF NOT EXISTS pins (user_id TEXT NOT NULL, doc_id TEXT NOT NULL, at INTEGER, PRIMARY KEY (user_id, doc_id))`,
+  // ---- Client Hub ----
+  `CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT, email TEXT, phone TEXT, website TEXT,
+     address TEXT, city TEXT, state TEXT, zip TEXT, lat REAL, lng REAL, status TEXT NOT NULL DEFAULT 'onboarding', plan TEXT NOT NULL DEFAULT 'standard',
+     start_date TEXT, float_monthly INTEGER, radius_miles INTEGER DEFAULT 30, zips TEXT, area_center TEXT,
+     ghl_location_id TEXT, ghl_calendar_id TEXT, ghl_token TEXT, ghl_autobill INTEGER NOT NULL DEFAULT 1, ghl_synced_at INTEGER, ghl_error TEXT,
+     notes TEXT, created_at INTEGER, updated_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS client_tasks (client_id TEXT NOT NULL, key TEXT NOT NULL, done_at INTEGER, done_by TEXT, PRIMARY KEY (client_id, key))`,
+  `CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
+     amount INTEGER NOT NULL, note TEXT, ref TEXT, source TEXT, by TEXT)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ledger_ref ON ledger(client_id, ref)`,
+  `CREATE INDEX IF NOT EXISTS ledger_client ON ledger(client_id, at)`,
+  `CREATE TABLE IF NOT EXISTS metrics (client_id TEXT NOT NULL, week TEXT NOT NULL, leads INTEGER, booked INTEGER, shown INTEGER, no_shows INTEGER,
+     cancelled INTEGER, ad_spend INTEGER, jobs_won INTEGER, revenue INTEGER, updated_at INTEGER, PRIMARY KEY (client_id, week))`,
+  `CREATE TABLE IF NOT EXISTS appts (client_id TEXT NOT NULL, id TEXT NOT NULL, start_at INTEGER, status TEXT, contact TEXT, updated_at INTEGER,
+     PRIMARY KEY (client_id, id))`,
+  `CREATE TABLE IF NOT EXISTS zips (zip TEXT PRIMARY KEY, lat REAL, lng REAL, income INTEGER, home_value INTEGER, owner_pct REAL, pop INTEGER, households INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS zips_lat ON zips(lat)`,
+  `CREATE TABLE IF NOT EXISTS blobs (key TEXT NOT NULL, part INTEGER NOT NULL, html TEXT, PRIMARY KEY (key, part))`,
 ];
 
 const DEFAULT_TILES = [
@@ -47,7 +65,7 @@ const DEFAULT_TILES = [
   ['stripe', 'Stripe', 'Billing and payouts', 'https://dashboard.stripe.com', 'card', 'indigo', 6, '["admin"]', 0, null],
   ['drive', 'SOP Drive Folder', 'The Google Drive behind the library', 'drive:', 'folder', 'green', 7, null, 0, null],
   ['fathom', 'Fathom', 'Call recordings and summaries', 'https://fathom.video/home', 'mic', 'rose', 8, null, 0, null],
-  ['clients', 'Client Hub', 'Client data and fulfilment tools', '', 'pin', 'slate', 9, '["admin"]', 1, 'soon'],
+  ['clients', 'Client Hub', 'Clients, billing, performance and ZIP areas', '/clients', 'users', 'mint', 9, '["admin","editor"]', 1, null],
 ];
 
 // iPhone: Drive opens its app directly. The others open through a one-step Shortcut (Shortcuts app → Open App),
@@ -72,6 +90,8 @@ export function ensureSchema(env) {
       await env.DB.prepare('ALTER TABLE tiles ADD COLUMN app TEXT').run();
       await env.DB.batch(Object.entries(DEFAULT_APPS).map(([id, app]) => env.DB.prepare('UPDATE tiles SET app = ? WHERE id = ? AND app IS NULL').bind(app, id)));
     }
+    // v3: Client Hub is live.
+    await env.DB.prepare("UPDATE tiles SET url = '/clients', status = NULL, icon = 'users', color = 'mint', subtitle = 'Clients, billing, performance and ZIP areas', roles = '[\"admin\",\"editor\"]' WHERE id = 'clients' AND status = 'soon'").run();
   })().catch(err => { ready = null; throw err; });
   return ready;
 }
