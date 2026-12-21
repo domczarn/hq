@@ -1,3 +1,5 @@
+import { SETTER_SCHEMA } from './setter_schema.js';
+
 // Schema lives here and is applied on the first request of each Worker instance (idempotent),
 // so deploying from GitHub never needs a separate migration step.
 
@@ -66,6 +68,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS deals (id TEXT PRIMARY KEY, name TEXT NOT NULL, company TEXT, phone TEXT, email TEXT, source TEXT, stage TEXT NOT NULL DEFAULT 'lead',
      value INTEGER, stage_at TEXT, lost_reason TEXT, notes TEXT, client_id TEXT, next_at INTEGER, created_at INTEGER, updated_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS blobs (key TEXT NOT NULL, part INTEGER NOT NULL, html TEXT, PRIMARY KEY (key, part))`,
+  ...SETTER_SCHEMA,
 ];
 
 const DEFAULT_TILES = [
@@ -78,6 +81,7 @@ const DEFAULT_TILES = [
   ['drive', 'SOP Drive Folder', 'The Google Drive behind the library', 'drive:', 'folder', 'green', 7, null, 0, null],
   ['fathom', 'Fathom', 'Call recordings and summaries', 'https://fathom.video/home', 'mic', 'rose', 8, null, 0, null],
   ['clients', 'Client Hub', 'Clients, billing, performance and ZIP areas', '/clients', 'users', 'mint', 9, '["admin","editor"]', 1, null],
+  ['setter', 'Setter', 'Bookings, speed to lead, show rate, call reviews', '/setter', 'mic', 'amber', 10, '["admin","editor"]', 1, null],
 ];
 
 // iPhone: Drive opens its app directly. The others open through a one-step Shortcut (Shortcuts app → Open App),
@@ -113,6 +117,11 @@ export function ensureSchema(env) {
     const mcols = (await env.DB.prepare('PRAGMA table_info(metrics)').all()).results.map(c => c.name);
     for (const col of ['impressions', 'clicks', 'meta_leads']) if (!mcols.includes(col)) await env.DB.prepare(`ALTER TABLE metrics ADD COLUMN ${col} INTEGER`).run();
     await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS clients_report ON clients(report_token)').run();
+    // v6: Setter module. Deals can be linked to a GHL contact so the Pipeline moves itself.
+    const dcols = (await env.DB.prepare('PRAGMA table_info(deals)').all()).results.map(c => c.name);
+    if (!dcols.includes('ghl_contact_id')) await env.DB.prepare('ALTER TABLE deals ADD COLUMN ghl_contact_id TEXT').run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS deals_ghl ON deals(ghl_contact_id)').run();
+    await env.DB.prepare(`INSERT OR IGNORE INTO tiles (id, title, subtitle, url, icon, color, sort, roles, internal, status) VALUES ('setter', 'Setter', 'Bookings, speed to lead, show rate, call reviews', '/setter', 'mic', 'amber', 10, '["admin","editor"]', 1, NULL)`).run();
     // v3: Client Hub is live.
     await env.DB.prepare("UPDATE tiles SET url = '/clients', status = NULL, icon = 'users', color = 'mint', subtitle = 'Clients, billing, performance and ZIP areas', roles = '[\"admin\",\"editor\"]' WHERE id = 'clients' AND status = 'soon'").run();
   })().catch(err => { ready = null; throw err; });

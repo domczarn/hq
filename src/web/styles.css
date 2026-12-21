@@ -745,3 +745,29 @@ input[type=range]{width:100%;height:46px;accent-color:var(--violet2);background:
 .deal b{font-size:14px;font-weight:500}.deal small{font-size:12px;color:var(--dim)}.deal small.over{color:var(--rose)}
 .dact{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.dact .btn{--h:28px;font-size:12px;padding:0 10px}.dact .btn svg{width:13px;height:13px}
 .bempty{font-size:12px;color:var(--dim);text-align:center;padding:16px 0}
+
+/* ---------- Setter ---------- */
+.stats b.bad{color:var(--bad)}
+.chip.tap{cursor:pointer;font:inherit;font-size:12px}
+.chip.tap:hover{border-color:var(--line3)}
+.chip.pulse{animation:pulse 1.4s ease-in-out infinite}
+.row.bk{align-items:flex-start;padding-top:12px;padding-bottom:12px}
+.row.bk .t small{white-space:normal}
+.bkchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.bkchips .chip svg{width:13px;height:13px}
+.stable{display:grid;font-size:13.5px;overflow-x:auto}
+.stable .shd,.stable .srw{display:grid;grid-template-columns:1.1fr repeat(9,minmax(62px,1fr));gap:8px;padding:9px 10px;align-items:center;min-width:780px}
+.stable .shd{color:var(--dim);font-size:12px;border-bottom:1px solid var(--line)}
+.stable .srw{border-radius:10px}.stable .srw:hover{background:#ffffff07}
+.stable .srw span:not(:first-child),.stable .shd span:not(:first-child){font-family:'Geist Mono',monospace;font-size:12.5px;text-align:right}
+.stable .good{color:#a7f3d0}.stable .badc{color:#fca5a5}
+.scorebars{display:grid;gap:9px}
+.scorebars div{display:grid;grid-template-columns:190px minmax(0,1fr) 34px;gap:10px;align-items:center;font-size:13.5px;color:var(--text2)}
+.scorebars i{height:8px;border-radius:9px;background:var(--line);overflow:hidden;display:block}
+.scorebars i b{display:block;height:100%;border-radius:9px;transition:width .6s var(--spring)}
+.scorebars i b.g{background:var(--mint)}.scorebars i b.m{background:var(--amber)}.scorebars i b.r{background:var(--rose)}
+.scorebars em{font-style:normal;font-family:'Geist Mono',monospace;font-size:12px;color:var(--dim);text-align:right}
+@media (max-width:640px){.scorebars div{grid-template-columns:120px minmax(0,1fr) 30px}}
+.li>svg{width:18px;height:18px;flex:none;color:var(--muted)}
+.person{padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--bg2);margin-bottom:12px}
+.person .field{margin-bottom:10px}

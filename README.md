@@ -21,6 +21,7 @@ Cloudflare Workers + D1 (SQLite with full-text search) + static assets. Preact f
 | `src/worker/search.js` | Search and Ask HQ |
 | `src/worker/sops.js` | Library, docs, editing, versions, runs, home, tiles |
 | `src/worker/organise.js` | One-time Drive reorganisation plan |
+| `src/worker/setter.js` | Setter module: B&P GHL bookings, speed to lead, shows, AI call reviews, EOD, pay, WhatsApp alerts |
 | `src/web/` | The app |
 
 ## Cloudflare settings
@@ -34,3 +35,12 @@ Secrets (Workers → hq → Settings → Variables and Secrets):
 | `HQ_SECRET` | 40+ random characters. Encrypts the Google token and peppers passwords. Never change it after setup. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth client (web), redirect URI `https://hq.bookednpaid.com/api/google/callback`. |
 | `ANTHROPIC_API_KEY` | For Ask HQ. |
+
+## Setter module
+Connect Booked & Paid's own GHL sub-account in **Setter → Setup** (Private Integration token + location ID). The cron then:
+- pulls discovery bookings every 2 minutes (instantly with the GHL workflow webhook), times Call 1 against an 8am to 8pm window in the lead's time zone, and marks connects (30s+), shows, no-shows, recoveries and wins
+- moves the Pipeline board itself (Call booked → Call held → Signed)
+- transcribes Call 1 recordings (GHL transcript, else Workers AI Whisper) and scores them with Claude against the script; a saved "Dom with Jobs" is detected from the transcript
+- sends WhatsApp alerts through CallMeBot (new booking, 5-minute warning, unmarked call), the end-of-day prompt and the Monday 8am UK scorecard
+
+Needs the `[ai]` binding in wrangler.toml and `ANTHROPIC_API_KEY`.

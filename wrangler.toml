@@ -18,6 +18,10 @@ run_worker_first = ["/api/*"]
 # Every minute: pull Drive changes into HQ.
 crons = ["* * * * *"]
 
+# Workers AI: transcribes call recordings for the Setter module's AI call reviews when GHL has no transcript.
+[ai]
+binding = "AI"
+
 [observability]
 enabled = true
 

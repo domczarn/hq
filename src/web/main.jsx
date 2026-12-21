@@ -11,6 +11,7 @@ import { Ask } from './screens/ask.jsx';
 import { Settings, Activity } from './screens/settings.jsx';
 import { Clients, ClientPage, ZipPage, Report } from './screens/clients.jsx';
 import { Audit, PublicAudit, Pipeline } from './screens/growth.jsx';
+import { Setter } from './screens/setter.jsx';
 import './styles.css';
 
 function Page({ path }) {
@@ -28,6 +29,7 @@ function Page({ path }) {
   if (path === '/audit') return <Audit />;
   if ((m = path.match(/^\/audit\/([\w-]+)$/))) return <Audit key={m[1]} id={m[1]} />;
   if (path === '/pipeline') return <Pipeline />;
+  if ((m = path.match(/^\/setter(?:\/(\w+))?$/))) return <Setter tab={m[1]} />;
   if (path.startsWith('/activity')) return <Activity />;
   if ((m = path.match(/^\/settings(?:\/(\w+))?$/))) return <Settings tab={m[1]} />;
   return <div class="empty" style="padding:80px 0"><h2>Not found</h2><a class="btn" href="/">Go home</a></div>;
@@ -56,7 +58,7 @@ function App() {
   if (!booted) return <div style="min-height:100dvh;display:grid;place-items:center"><div class="fade"><Logo /></div></div>;
   if (r.path === '/join') return <><Join /><Toasts /></>;
   if (!user) return <>{setup ? <Setup /> : <Login />}<Toasts /></>;
-  return <><Shell><Page key={r.path.startsWith('/settings') ? '/settings' : r.path.match(/^\/clients\/[\w-]+/)?.[0] || (r.path.startsWith('/audit') ? '/audit' : r.path)} path={r.path} /></Shell><FaceIdOffer /><Toasts /></>;
+  return <><Shell><Page key={r.path.startsWith('/settings') ? '/settings' : r.path.match(/^\/clients\/[\w-]+/)?.[0] || (r.path.startsWith('/audit') ? '/audit' : r.path.startsWith('/setter') ? '/setter' : r.path)} path={r.path} /></Shell><FaceIdOffer /><Toasts /></>;
 }
 
 render(<App />, document.getElementById('app'));

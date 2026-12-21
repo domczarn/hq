@@ -7,6 +7,7 @@ const NAV = [
   { href: '/sops', icon: 'book', label: 'SOP Library', short: 'SOPs', match: p => p.startsWith('/sops') },
   { href: '/ask', icon: 'spark', label: 'Ask HQ', short: 'Ask', match: p => p.startsWith('/ask') },
   { href: '/clients', icon: 'users', label: 'Client Hub', short: 'Clients', match: p => p.startsWith('/clients') || p === '/zips', hub: true },
+  { href: '/setter', icon: 'mic', label: 'Setter', match: p => p.startsWith('/setter'), hub: true, noTab: 'always' },
   { href: '/pipeline', icon: 'route', label: 'Pipeline', match: p => p.startsWith('/pipeline') || p.startsWith('/audit'), adminOnly: true, noTab: 'always' },
   { href: '/activity', icon: 'pulse', label: 'Activity', match: p => p.startsWith('/activity'), noTab: 'hub' },
   { href: '/settings', icon: 'settings', label: 'Settings', match: p => p.startsWith('/settings') },

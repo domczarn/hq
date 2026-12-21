@@ -14,6 +14,7 @@ import { handleFunnel } from './funnel.js';
 import { handleHealth, briefTick } from './health.js';
 import { handleAudits, handlePublicAudit, handlePipeline, handleBenchmarks } from './growth.js';
 import { handleZips } from './zips.js';
+import { handleSetter, handleSetterHook, setterTick } from './setter.js';
 
 const SECURITY = {
   'x-content-type-options': 'nosniff',
@@ -35,6 +36,8 @@ function secure(res) {
 
 async function api(request, env, ctx, path) {
   await ensureSchema(env);
+  // GHL workflow webhooks: no session and no custom header, authenticated by the secret in the URL.
+  if (path.startsWith('/api/hooks/')) return (await handleSetterHook(request, env, path, ctx)) || json({ error: 'Not found' }, 404);
   const user = await currentUser(request, env);
   // Changes need a custom header, which a cross-site form or image tag cannot send.
   if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('x-hq') !== '1') throw new HttpError(403, 'Blocked.');
@@ -53,6 +56,7 @@ async function api(request, env, ctx, path) {
     || (await handleAlerts(request, env, path, user))
     || (await handleMeta(request, env, path, user))
     || (await handleZips(request, env, path, user))
+    || (await handleSetter(request, env, path, user))
     || (await handleSops(request, env, path, user, ctx))
     || json({ error: 'Not found' }, 404);
 }
@@ -89,6 +93,8 @@ export default {
       catch (e) { console.error('Meta sync failed', e.stack || e); }
       try { await briefTick(env); }
       catch (e) { console.error('Weekly brief failed', e.stack || e); }
+      try { await setterTick(env); }
+      catch (e) { console.error('Setter tick failed', e.stack || e); }
     })());
   },
 };
