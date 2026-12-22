@@ -7,7 +7,7 @@ import { handleSearch } from './search.js';
 import { handleSops } from './sops.js';
 import { handleOrganise, organiseStep } from './organise.js';
 import { getSetting, setSetting } from './util.js';
-import { syncTick } from './sync.js';
+import { syncTick, reindexTick } from './sync.js';
 import { handleClients, handleAlerts, handleReport, ghlTick } from './clients.js';
 import { handleMeta, metaTick } from './meta.js';
 import { handleFunnel } from './funnel.js';
@@ -80,7 +80,7 @@ export default {
           if (st.finished) await setSetting(env, 'organise_request', { ...req, done: Date.now() });
           return;
         }
-        await syncTick(env, { docs: 12, budgetMs: 25000 });
+        if (!(await reindexTick(env))) await syncTick(env, { docs: 12, budgetMs: 25000 });
       }
       catch (e) { console.error('sync failed', e.stack || e); }
       try { await ghlTick(env); }

@@ -4,7 +4,7 @@
 import { gjson, gfetch, DRIVE, FILE_FIELDS, q, googleConnected } from './google.js';
 import { cleanHtml, sectionize, textToHtml, csvToHtml } from './html.js';
 import { getSetting, setSetting, sha256, now, HttpError, escapeHtml } from './util.js';
-import { writeBody } from './db.js';
+import { writeBody, readBody } from './db.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
@@ -43,13 +43,40 @@ async function upsertDoc(env, f, folderId, scan) {
       scan ?? null, editable, now(), now()).run();
 }
 
+// Search chunks for a doc live at rowids [docRowid * 1000, docRowid * 1000 + 999].
+// Deleting by rowid range is an index lookup. Deleting by doc_id (an UNINDEXED FTS column)
+// scanned the whole search index every time and burned the D1 free tier's 5M daily row reads.
+const CHUNK_SPAN = 1000;
+const chunkDelete = (env, rid) => env.DB.prepare('DELETE FROM chunks WHERE rowid >= ? AND rowid < ?').bind(rid * CHUNK_SPAN, (rid + 1) * CHUNK_SPAN);
+const chunkInserts = (env, rid, title, chunks) => chunks.slice(0, 400).map((c, i) =>
+  env.DB.prepare('INSERT INTO chunks (rowid, doc_id, anchor, title, heading, body) VALUES (?, ?, ?, ?, ?, ?)').bind(rid * CHUNK_SPAN + i, c.doc_id, c.anchor, title, c.heading, c.body));
+
 export async function removeDoc(env, id) {
+  const d = await env.DB.prepare('SELECT rowid AS rid FROM docs WHERE id = ?').bind(id).first();
   await env.DB.batch([
+    ...(d ? [chunkDelete(env, d.rid)] : []),
     env.DB.prepare('DELETE FROM docs WHERE id = ?').bind(id),
     env.DB.prepare('DELETE FROM doc_body WHERE doc_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM chunks WHERE doc_id = ?').bind(id),
     env.DB.prepare('DELETE FROM pins WHERE doc_id = ?').bind(id),
   ]);
+}
+
+// One-off: rebuild the search index under the rowid scheme above, a few docs per cron tick, from stored bodies (no Drive calls, no new versions).
+export async function reindexTick(env, { docs = 15 } = {}) {
+  const st = await getSetting(env, 'chunks_v2', {});
+  if (st.done) return false;
+  if (!st.cleared) { await env.DB.prepare('DELETE FROM chunks').run(); st.cleared = true; st.cursor = 0; await setSetting(env, 'chunks_v2', st); }
+  const { results } = await env.DB.prepare('SELECT rowid AS rid, id, title FROM docs WHERE rowid > ? AND content_hash IS NOT NULL ORDER BY rowid LIMIT ?').bind(st.cursor, docs).all();
+  if (!results.length) { await setSetting(env, 'chunks_v2', { ...st, done: Date.now() }); return false; }
+  for (const d of results) {
+    const html = await readBody(env, 'doc_body', 'doc_id', d.id);
+    const { chunks } = sectionize(html, d.title);
+    const stmts = [chunkDelete(env, d.rid), ...chunkInserts(env, d.rid, d.title, chunks.map(c => ({ ...c, doc_id: d.id })))];
+    for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    st.cursor = d.rid;
+  }
+  await setSetting(env, 'chunks_v2', st);
+  return true;
 }
 async function removeFolderTree(env, id) {
   const f = await env.DB.prepare('SELECT path FROM folders WHERE id = ?').bind(id).first();
@@ -241,7 +268,7 @@ async function assignCode(env, doc) {
 
 // Pull, clean, version and index one document. `source`/`userId` mark saves made from HQ.
 export async function syncDoc(env, id, { source = 'drive', userId = null, note = null } = {}) {
-  const doc = await env.DB.prepare('SELECT * FROM docs WHERE id = ?').bind(id).first();
+  const doc = await env.DB.prepare('SELECT rowid AS _rid, * FROM docs WHERE id = ?').bind(id).first();
   if (!doc) return null;
   const remote = doc.remote_version;
   try {
@@ -256,8 +283,7 @@ export async function syncDoc(env, id, { source = 'drive', userId = null, note =
       const v = await env.DB.prepare('INSERT INTO versions (doc_id, n, source, user_id, at, hash, words, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
         .bind(id, (last?.n || 0) + 1, last?.n ? source : 'import', userId, now(), hash, words, note).first();
       if (html) await writeBody(env, 'version_body', 'version_id', v.id, html);
-      const stmts = [env.DB.prepare('DELETE FROM chunks WHERE doc_id = ?').bind(id)];
-      for (const c of chunks.slice(0, 400)) stmts.push(env.DB.prepare('INSERT INTO chunks (doc_id, anchor, title, heading, body) VALUES (?, ?, ?, ?, ?)').bind(id, c.anchor, doc.title, c.heading, c.body));
+      const stmts = [chunkDelete(env, doc._rid), ...chunkInserts(env, doc._rid, doc.title, chunks.map(c => ({ ...c, doc_id: id })))];
       for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
     }
     const summary = chunks.map(c => c.body).join(' ').replace(/\s+/g, ' ').slice(0, 240);

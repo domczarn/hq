@@ -129,7 +129,7 @@ export async function handleSops(request, env, path, user, ctx) {
       const title = String(body.title).trim().slice(0, 200);
       await gjson(env, DRIVE + '/files/' + d.id + q({ supportsAllDrives: 'true', fields: FILE_FIELDS }), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: title }) });
       await env.DB.prepare('UPDATE docs SET title = ? WHERE id = ?').bind(title, d.id).run();
-      await env.DB.prepare('UPDATE chunks SET title = ? WHERE doc_id = ?').bind(title, d.id).run();
+      { const r = await env.DB.prepare('SELECT rowid AS rid FROM docs WHERE id = ?').bind(d.id).first(); if (r) await env.DB.prepare('UPDATE chunks SET title = ? WHERE rowid >= ? AND rowid < ?').bind(title, r.rid * 1000, (r.rid + 1) * 1000).run(); }
       await logActivity(env, user.id, 'renamed', d.id, title);
     }
     if (body.folderId && body.folderId !== d.folder_id) {
