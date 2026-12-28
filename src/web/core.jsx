@@ -231,7 +231,7 @@ export function Stars({ density = 46 }) {
   return <canvas ref={ref} class="stars" aria-hidden="true" />;
 }
 
-export function Logo({ sm, size }) { return <div class={'logo' + (sm ? ' sm' : '')} style={size ? { width: size, height: size } : null} aria-hidden="true"><img src="/logo.png" alt="" decoding="async" /></div>; }
+export function Logo({ sm, size }) { return <div class={'logo' + (sm ? ' sm' : '')} style={size ? { width: size, height: size } : null} aria-hidden="true"><img src="/logo.png?v=2" alt="" decoding="async" /></div>; }
 
 // Pointer-follow glow for tiles.
 export function glow(e) {
